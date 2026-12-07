@@ -30,6 +30,7 @@ node tests/obstacles.test.js
 node tests/leafmesh.test.js
 node tests/tint.test.js
 node tests/crowd.test.js
+node tests/lighting.test.js
 node tests/play.test.js
 ```
 
@@ -47,6 +48,7 @@ Hold the mouse button (or a finger) on the field: the wind blows from that spot 
 - `R`: reset the scene.
 - `D`: show or hide the collision circles of the obstacles (cyan) and the leaves (white).
 - `G`: switch to the gray-box look (plain orange rectangles on a flat ground, as before step 10) and back, to compare.
+- `L`: switch lighting and soft shadows off and back on, to compare.
 - `T`: show or hide the developer panel: the live wind and the Tuning folder (friction, top speed, gusts, spin, suction, void radius, Gale distance, turn rate, build time).
 - `P`: pause and unpause the simulation.
 - `F`: hide and show the FPS counter.
@@ -66,9 +68,10 @@ src/noise.js      our own 3D Perlin noise for the gusts and (on the GPU) the gro
 src/game.js       counter, timer, win, how many leaves +100 may add (no WebGL)
 src/control.js    mouse-aim wind: aim, turn limit, build-up (no WebGL)
 src/crowd.js      pile rules: leaves per square, spreading, shelter (no WebGL)
+src/lighting.js   the sun, shadow offsets, leaf height, blur weights (no WebGL)
 src/random.js     seeded random numbers (no WebGL)
 src/fps.js        FPS counter (no WebGL)
-src/renderer.js   WebGL setup, the ground baked into a texture, instanced leaves, the void, instanced obstacles and debug rings
+src/renderer.js   WebGL setup, the ground baked into a texture, soft shadows (offscreen buffer and blur), instanced leaves, the void, instanced obstacles and debug rings
 src/leafmesh.js   the leaf shape: Bézier edges turned into a triangle strip (no WebGL)
 src/shaders.js    GLSL shader code
 src/math.js       our own 3x3 matrix math (no WebGL)
@@ -92,4 +95,5 @@ libs/             third-party libraries: Tweakpane 4.0.5 (MIT license)
 - [x] Step 9b: pile rules, so the corner-pile trick no longer clears the field in seconds (built after 10b)
 - [x] Step 10a: Bézier leaf shape and autumn colors, gray-box look on G
 - [x] Step 10b: ground texture (an autumn lawn from our own noise on the GPU, baked once)
-- [ ] Step 10c onward: see the build order
+- [x] Step 10c: lighting (folded leaves, domed rocks, lit bark) and soft shadows that show how high things are
+- [ ] Step 10d onward: see the build order

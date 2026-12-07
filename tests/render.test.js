@@ -1,14 +1,15 @@
-// Rendering tests (steps 2 to 10b). These need a real browser with WebGL2, so they only run from tests/index.html.
+// Rendering tests (steps 2 to 10c). These need a real browser with WebGL2, so they only run from tests/index.html.
 // Each test draws into a hidden-size canvas, then reads pixels back and checks their color.
 // Steps 2 to 9 test the gray-box look (orange rectangles), which the G key still shows, so they use
-// createGrayRenderer. The step 10a tests check the new leaf shape and colors, the 10b tests the ground.
+// createGrayRenderer. The step 10a tests check the new leaf shape and colors (with lighting off, the L key,
+// so shadows do not change the pixels they compare), the 10b tests the ground, the 10c tests lighting and shadows.
 
 import { test, assert } from './harness.js';
 import { createRenderer, createProgram, createNoiseTexture } from '../src/renderer.js';
 import { perlinGlsl } from '../src/shaders.js';
 import { createNoise, noiseTable } from '../src/noise.js';
 import { projection, transformPoint } from '../src/math.js';
-import { WORLD_WIDTH, WORLD_HEIGHT, MAX_LEAVES, LEAF_WIDTH, LEAF_HEIGHT, GROUND_SEED } from '../src/config.js';
+import { WORLD_WIDTH, WORLD_HEIGHT, MAX_LEAVES, LEAF_WIDTH, LEAF_HEIGHT, GROUND_SEED, WIND_MAX_SPEED } from '../src/config.js';
 import { buildLeafMesh, FLOATS_PER_VERTEX } from '../src/leafmesh.js';
 import { createLeaf, stepLeaf, spawnLeaves, createWind } from '../src/physics.js';
 import { createLoop } from '../src/loop.js';
@@ -546,9 +547,11 @@ function halfWidthAt(x) {
 // Draw leaves with the new look (the default) on a 1600 x 900 canvas: 1 pixel per world unit.
 // Step 10b: the ground is no longer one color, so a first frame with no leaves is read back, and
 // d.ground(x, y) gives the empty ground at any point. The draw counts start after that frame.
-function drawLeafLook(leaves, { grayBox = false, debug = false } = {}) {
+// Step 10c: lighting is off here unless asked for, so these shape and color tests are not changed by shadows.
+function drawLeafLook(leaves, { grayBox = false, debug = false, lighting = false } = {}) {
   const canvas = makeCanvas(1600, 900);
   const renderer = createRenderer(canvas);
+  renderer.setLighting(lighting);
   if (grayBox) renderer.setGrayBox(true);
   renderer.setDebug(debug);
   renderer.setLeaves([]);
@@ -875,4 +878,165 @@ test('render 10b: no WebGL errors with the ground, leaves, void, obstacles, and 
   d.renderer.setObstacles(TEST_OBSTACLES);
   d.renderer.render();
   assert(d.renderer.gl.getError() === d.renderer.gl.NO_ERROR, 'gl.getError() reported a problem');
+});
+
+// ---------- Step 10c: lighting and soft shadows ----------
+
+// A 1600 x 900 canvas (about 1 pixel per world unit) with lighting on or off (the L key).
+function drawLit({ leaves = [], obstacles = [], lighting = true, grayBox = false, css = [1600, 900] } = {}) {
+  const canvas = makeCanvas(css[0], css[1]);
+  const renderer = createRenderer(canvas);
+  renderer.setGrayBox(grayBox);
+  renderer.setLighting(lighting);
+  renderer.setObstacles(obstacles);
+  renderer.setLeaves(leaves);
+  renderer.render();
+  return { canvas, renderer, at: readAll(renderer, canvas) };
+}
+
+// The same scene with lighting on and off; dark(x, y) = how much darker the lit pixel is.
+function litAndUnlit(scene) {
+  const off = drawLit({ ...scene, lighting: false }).at;
+  const on = drawLit({ ...scene, lighting: true }).at;
+  return { on, off, dark: (x, y) => brightness(off(x, y)) - brightness(on(x, y)) };
+}
+
+const DIAG = [Math.SQRT1_2, -Math.SQRT1_2];   // down-right: the way shadows fall from an upper-left sun
+
+test('render 10c: a rock is brighter on its sun side (upper left) than on its far side', () => {
+  const { on } = litAndUnlit({ obstacles: [{ x: 0, y: 0, radius: 80, kind: 'rock' }] });
+  const sun = brightness(on(-40, 40));
+  const far = brightness(on(40, -40));
+  assert(sun > far + 25, `sun side ${sun}, far side ${far}`);
+});
+
+test('render 10c: a stump\'s bark rim is lit on the sun side and dark on the far side', () => {
+  const { on } = litAndUnlit({ obstacles: [{ x: 0, y: 0, radius: 80, kind: 'trunk' }] });
+  const r = 0.93 * 80 * Math.SQRT1_2;
+  const sun = brightness(on(-r, r));
+  const far = brightness(on(r, -r));
+  assert(sun > far + 15, `sun-side rim ${sun}, far-side rim ${far}`);
+});
+
+test('render 10c: a leaf\'s two halves differ in brightness, and swap when it turns 180 degrees', () => {
+  // The leaf's own halves: its upper half is at world (0, +off) at angle 0 and at (0, -off) after a
+  // half turn. (On the screen, the half above the midrib always faces the same way: a V looks the same
+  // turned around. What changes is which of the leaf's own halves is up there.)
+  const off = 4 * 0.5 * halfWidthAt(0);
+  const half = (angle) => {
+    const { on } = litAndUnlit({ leaves: [{ x: 0, y: 0, angle, scale: 4, tint: 0.5 }] });
+    const up = Math.cos(angle);   // +1 at angle 0, -1 at angle pi: where the leaf's upper half is
+    return brightness(on(0, up * off)) - brightness(on(0, -up * off));   // its upper half minus its lower half
+  };
+  const a = half(0);
+  const b = half(Math.PI);
+  assert(Math.abs(a) > 10 && Math.abs(b) > 10, `differences ${a}, ${b}`);
+  assert(Math.sign(a) === -Math.sign(b), `the halves did not swap: ${a}, then ${b}`);
+});
+
+test('render 10c: a rock casts a shadow down-right; the ground up-left of it is untouched', () => {
+  const { dark } = litAndUnlit({ obstacles: [{ x: 0, y: 0, radius: 50, kind: 'rock' }] });
+  assert(dark(45, -45) > 8, `down-right only ${dark(45, -45)} darker`);
+  assert(Math.abs(dark(-45, 45)) <= 4, `up-left changed by ${dark(-45, 45)}`);
+});
+
+test('render 10c: a flying leaf\'s shadow reaches farther than a resting leaf\'s', () => {
+  // Shadow reach: how far along the down-right line the ground is clearly darker.
+  const reach = (vx) => {
+    const { dark } = litAndUnlit({ leaves: [{ x: 0, y: 0, angle: Math.PI / 4, scale: 2, tint: 0.5, vx, vy: 0 }] });
+    let far = 0;
+    for (let t = 0; t <= 60; t += 1) if (dark(t * DIAG[0], t * DIAG[1]) > 6) far = t;
+    return far;
+  };
+  const resting = reach(0);
+  const flying = reach(WIND_MAX_SPEED);
+  assert(flying >= resting + 6, `resting shadow reaches ${resting}, flying ${flying}`);
+});
+
+test('render 10c: two overlapping shadows are no darker than one', () => {
+  const rock = { x: 0, y: 0, radius: 50, kind: 'rock' };
+  const one = litAndUnlit({ obstacles: [rock] }).dark(45, -45);
+  const two = litAndUnlit({ obstacles: [rock, { ...rock }] }).dark(45, -45);
+  assert(Math.abs(two - one) <= 3, `one rock ${one}, two rocks ${two}`);
+});
+
+test('render 10c: shadow edges are soft (several in-between shades across the edge)', () => {
+  const { dark } = litAndUnlit({ obstacles: [{ x: 0, y: 0, radius: 50, kind: 'rock' }] });
+  const values = [];
+  for (let t = 60; t <= 120; t += 1) values.push(dark(t * DIAG[0], t * DIAG[1]));
+  const max = Math.max(...values);
+  const between = new Set(values.filter((v) => v > 0.1 * max && v < 0.9 * max));
+  assert(max > 8 && between.size >= 3, `strongest ${max}, ${between.size} in-between shades`);
+});
+
+test('render 10c: a fading leaf\'s shadow fades with it', () => {
+  const at = [25 * DIAG[0], 25 * DIAG[1]];   // beyond the leaf, inside a flying leaf's shadow
+  const dark = (fade) => litAndUnlit({
+    leaves: [{ x: 0, y: 0, angle: Math.PI / 4, scale: 2, tint: 0.5, fade, vx: WIND_MAX_SPEED, vy: 0 }],
+  }).dark(...at);
+  const full = dark(1);
+  const half = dark(0.5);
+  const none = dark(0);
+  assert(full > 6, `fade 1: only ${full} darker`);
+  assert(half > 0.3 * full && half < 0.75 * full, `fade 0.5: ${half} (fade 1: ${full})`);
+  assert(Math.abs(none) <= 2, `fade 0: ${none}`);
+});
+
+test('render 10c: L (lighting off) removes shading and shadows; G does too, and keeps the flat ground', () => {
+  const rock = { x: 0, y: 0, radius: 80, kind: 'rock' };
+  const off = drawLit({ obstacles: [rock], lighting: false }).at;
+  const sides = Math.abs(brightness(off(-40, 40)) - brightness(off(40, -40)));
+  assert(sides < 6, `with L off the rock still has a lit side (${sides})`);
+  const empty = drawLit({ lighting: false }).at;
+  assertColor(off(95, -95), empty(95, -95), 'with L off there is no shadow');
+  const gray = drawLit({ obstacles: [rock], grayBox: true }).at;
+  assertColor(gray(95, -95), GROUND, 'gray-box: flat ground, no shadow');
+});
+
+test('render 10c: the shadow buffer is built once, and again only when the size changes', () => {
+  const d = drawLit({ obstacles: [{ x: 0, y: 0, radius: 50, kind: 'rock' }], css: [800, 450] });
+  assert(d.renderer.shadowBuilds() === 1, `builds after the first frame: ${d.renderer.shadowBuilds()}`);
+  d.renderer.render();
+  d.renderer.render();
+  assert(d.renderer.shadowBuilds() === 1, `builds after 3 frames: ${d.renderer.shadowBuilds()}`);
+  d.canvas.style.width = '640px';
+  d.canvas.style.height = '360px';
+  d.renderer.render();
+  d.renderer.render();
+  assert(d.renderer.shadowBuilds() === 2, `builds after a resize and 2 frames: ${d.renderer.shadowBuilds()}`);
+});
+
+test('render 10c: shadows never spill onto the bars outside the world', () => {
+  // A rock at the right edge: its shadow points right, past the world's edge (x = 800).
+  const d = drawLit({ obstacles: [{ x: 760, y: 0, radius: 40, kind: 'rock' }], css: [1000, 300] });
+  for (const [x, y] of [[830, -10], [880, -40], [1500, 0]]) {
+    assertColor(d.at(x, y), BAR, `bar at (${x}, ${y})`);
+  }
+});
+
+test('render 10c: draw calls per frame with lighting (2 shadow casters, 2 blur passes, 1 composite)', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  renderer.setObstacles(TEST_OBSTACLES);
+  renderer.setLeaves([{ x: 0, y: 200, angle: 0, scale: 1 }, { x: 100, y: 200, angle: 1, scale: 1 }]);
+  renderer.render();   // first frame: also bakes the ground and builds the shadow buffer
+  const counts = countDraws(renderer.gl);
+  renderer.render();
+  // Instanced: leaf shadows, obstacle shadows, leaves, obstacles. Plain: ground, blur x 2, composite.
+  assert(counts.instanced === 4 && counts.plain === 4, `${counts.instanced} instanced, ${counts.plain} plain`);
+});
+
+test('render 10c: no WebGL errors with lighting, shadows, the void, obstacles, debug rings, and 1000 leaves', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  renderer.setVoid(VOID);
+  renderer.setObstacles(TEST_OBSTACLES);
+  renderer.setDebug(true);
+  renderer.setLeaves(spawnLeaves(1000, 6));
+  renderer.render();
+  renderer.setLight({ bearing: 200, elevation: 20, strength: 0.7, blur: 4 });
+  renderer.render();
+  renderer.setLight({ bearing: NaN, elevation: 'low', strength: -1, blur: 99 });   // broken values are ignored
+  renderer.render();
+  assert(renderer.gl.getError() === renderer.gl.NO_ERROR, 'gl.getError() reported a problem');
 });

@@ -14,6 +14,7 @@ import {
   GUST_STRENGTH, GUST_SIZE, SPIN_AMOUNT, MAX_LEAVES,
   VOID_X, VOID_Y, VOID_RADIUS, CAPTURE_RADIUS, SUCTION_MAX, VOID_DISC_RADIUS,
   AIM_GALE_DISTANCE, WIND_TURN_RATE, WIND_BUILD_TIME, OBSTACLES, PILE_CAP, SPREAD_SPEED, SHELTER,
+  SUN_BEARING, SUN_ELEVATION, SHADOW_STRENGTH, SHADOW_BLUR,
 } from './config.js';
 
 const canvas = document.querySelector('#game');
@@ -44,6 +45,7 @@ try {
   renderer.setObstacles(OBSTACLES);   // they never move, so they are sent to the GPU once
   let debugView = false;              // D: collision circles of obstacles and leaves
   let grayBoxView = false;            // G: the gray-box look (orange rectangles), for comparison
+  let lightingView = true;            // L: lighting and soft shadows (step 10c), on or off
   let leaves = spawnLeaves(LEAF_COUNT, LEAF_SEED);   // 1000 still leaves, same layout every load
   let game = createGame(leaves.length);              // counter, timer, win
   let round = 0;          // each reset uses a new seed, so each round has a new layout
@@ -75,6 +77,10 @@ try {
     pileCap: PILE_CAP,             // step 9b: leaves allowed in one 16-unit square before they spread
     spreadSpeed: SPREAD_SPEED,     // how fast an overfull square pushes its leaves apart, units per second
     shelter: SHELTER,              // wind fraction for leaves under the top ones in a pile
+    sunBearing: SUN_BEARING,       // step 10c: compass degrees of where the sun is (315 = upper left)
+    sunElevation: SUN_ELEVATION,   // degrees above the ground: lower = longer shadows
+    shadowStrength: SHADOW_STRENGTH, // how dark a full shadow is, 0 to 1
+    shadowBlur: SHADOW_BLUR,       // how soft shadow edges are
   };
   const crowd = createCrowd();     // step 9b: the grid the pile rules count leaves in (reused every frame)
   const pane = createControls(settings);
@@ -270,6 +276,8 @@ try {
       const t0 = performance.now();
       renderer.setVoid({ x: VOID_X, y: VOID_Y, discRadius: VOID_DISC_RADIUS, ringRadius: settings.voidRadius });
       renderer.setLeaves(leaves);
+      renderer.setLight({ bearing: settings.sunBearing, elevation: settings.sunElevation,
+        strength: settings.shadowStrength, blur: settings.shadowBlur });   // cheap: the Tuning sliders can change them
       renderer.render();
       const t1 = performance.now();
       const stats = fps.frame(t1, updateMs + (t1 - t0));
@@ -286,7 +294,8 @@ try {
 
   // ---------- Keys ----------
   // P pauses, F shows or hides the FPS counter, T the developer panel, R resets the scene,
-  // D shows or hides the collision circles, G switches to the gray-box look of steps 2 to 9 and back.
+  // D shows or hides the collision circles, G switches to the gray-box look of steps 2 to 9 and back,
+  // L switches lighting and soft shadows (step 10c) off and on.
   window.addEventListener('keydown', (e) => {
     // Ignore held keys, and keys typed into a text box (the developer panel has number boxes).
     if (e.repeat || (e.target instanceof HTMLElement && e.target.closest('input, textarea'))) {
@@ -306,6 +315,9 @@ try {
     } else if (e.code === 'KeyG') {
       grayBoxView = !grayBoxView;
       renderer.setGrayBox(grayBoxView);
+    } else if (e.code === 'KeyL') {
+      lightingView = !lightingView;
+      renderer.setLighting(lightingView);
     }
   });
 

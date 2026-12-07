@@ -125,3 +125,14 @@ export const CROWD_CELL = 16;      // world units
 export const PILE_CAP = 8;         // leaves per square
 export const SPREAD_SPEED = 180;   // world units per second (6 units per frame at 30 FPS)
 export const SHELTER = 0.3;        // wind fraction for leaves under the top ones
+
+// Step 10c: lighting and soft shadows (see src/lighting.js).
+// One sun in the upper left, 45 degrees up: shadows fall down-right, as long as the thing is tall.
+export const SUN_BEARING = 315;      // compass degrees of where the sun is (0 = up, 90 = right)
+export const SUN_ELEVATION = 45;     // degrees above the ground
+export const LEAF_LIFT_MAX = 12;     // a leaf moving at a Gale flies this high (world units)
+export const ROCK_HEIGHT = 0.8;      // a rock is this many times its radius tall
+export const TRUNK_HEIGHT = 0.6;     // and a stump this many
+export const SHADOW_STRENGTH = 0.4;  // a full shadow makes the ground 40% darker
+export const SHADOW_BLUR = 2.5;      // blur width (Gaussian sigma) in shadow-buffer texels (half screen size)
+export const SHADOW_TAPS = 6;        // texels read on each side of the center in each blur pass

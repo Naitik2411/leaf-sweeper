@@ -1,20 +1,27 @@
 import {
   leafVertex, leafFragment, voidVertex, voidFragment, circleVertex, circleFragment,
   groundBakeVertex, groundBakeFragment, groundVertex, groundFragment,
+  leafShadowVertex, leafShadowFragment, obstacleShadowVertex, obstacleShadowFragment, blurFragment,
+  shadowCompositeFragment,
 } from './shaders.js';
 import { projection, worldRect } from './math.js';
-import { WORLD_WIDTH, WORLD_HEIGHT, LEAF_RADIUS, MAX_LEAVES, GROUND_SEED } from './config.js';
+import {
+  WORLD_WIDTH, WORLD_HEIGHT, LEAF_RADIUS, MAX_LEAVES, GROUND_SEED, SUN_BEARING, SUN_ELEVATION,
+  SHADOW_STRENGTH, SHADOW_BLUR, SHADOW_TAPS, ROCK_HEIGHT, TRUNK_HEIGHT,
+} from './config.js';
+import { lightVector, shadowOffset, leafHeight, gaussianWeights } from './lighting.js';
 import { noiseTable } from './noise.js';
 import { buildLeafMesh, buildRectMesh, FLOATS_PER_VERTEX } from './leafmesh.js';
 
-// Floats per leaf in the GPU buffer: x, y, angle, scale (step 4), fade (step 7), tint (step 10a).
-export const FLOATS_PER_LEAF = 6;
+// Floats per leaf in the GPU buffer: x, y, angle, scale (step 4), fade (step 7), tint (step 10a),
+// height (step 10c: how high the leaf flies, from its speed, for its shadow).
+export const FLOATS_PER_LEAF = 7;
 
 function isNumber(value) {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-// Copy the leaves into one flat array, 6 numbers per leaf: [x0, y0, angle0, scale0, fade0, tint0, x1, ...].
+// Copy the leaves into one flat array, 7 numbers per leaf: [x0, y0, angle0, scale0, fade0, tint0, height0, x1, ...].
 // This is the layout the GPU reads (see the aLeaf attribute below). Pure function: no WebGL.
 // Returns how many leaves were written. Leaves that do not fit in `out` are left out.
 // A leaf with a missing or non-finite value is written as all zeros: scale 0 means it is not drawn,
@@ -40,6 +47,9 @@ export function packLeaves(leaves, out) {
     // Tint: the leaf's color, 0 to 1. Kept in [0, 1]; missing or NaN counts as 0.5 (the middle color).
     const tint = ok && isNumber(leaf.tint) ? Math.min(1, Math.max(0, leaf.tint)) : 0.5;
     out[o + 5] = ok ? tint : 0;
+    // Height: from the leaf's speed (step 10c). A missing or broken velocity counts as still.
+    const speed = ok && isNumber(leaf.vx) && isNumber(leaf.vy) ? Math.sqrt(leaf.vx * leaf.vx + leaf.vy * leaf.vy) : 0;
+    out[o + 6] = leafHeight(speed);
   }
   return count;
 }
@@ -119,8 +129,10 @@ export function createRenderer(canvas) {
   const aTint = gl.getAttribLocation(program, 'aTint');
   const uProjection = gl.getUniformLocation(program, 'uProjection');
   const uGrayBox = gl.getUniformLocation(program, 'uGrayBox');
+  const uLighting = gl.getUniformLocation(program, 'uLighting');
+  const uLight = gl.getUniformLocation(program, 'uLight');
 
-  // Per-leaf data, 6 floats per leaf. Made once at full size (MAX_LEAVES leaves = 240 KB),
+  // Per-leaf data, 7 floats per leaf. Made once at full size (MAX_LEAVES leaves = 280 KB),
   // then refilled every frame. DYNAMIC = "we will change this often", a hint for the driver.
   const leafData = new Float32Array(MAX_LEAVES * FLOATS_PER_LEAF);
   const leafBuffer = gl.createBuffer();
@@ -141,7 +153,7 @@ export function createRenderer(canvas) {
   // One VAO per leaf shape. A VAO remembers how both buffers are laid out, so drawing later is one bind.
   //   Buffer 1: the shape (mesh), shared by every leaf. 3 floats per vertex: x, y, along,
   //             so the "stride" (bytes from one vertex to the next) is 12. Divisor 0: once per vertex.
-  //   Buffer 2: the per-leaf data. Each leaf's 6 floats sit side by side: stride 6 * 4 = 24 bytes.
+  //   Buffer 2: the per-leaf data. Each leaf's 7 floats sit side by side: stride 7 * 4 = 28 bytes.
   //             aLeaf reads floats 0 to 3 as a vec4, aFade float 4 (byte 16), aTint float 5 (byte 20).
   //             Divisor 1, the key line for instancing: move to the next leaf's values once per leaf
   //             (instance), instead of once per vertex.
@@ -340,6 +352,8 @@ export function createRenderer(canvas) {
   const cLeafRadius = gl.getUniformLocation(circleProgram, 'uLeafRadius');
   const cOutline = gl.getUniformLocation(circleProgram, 'uOutline');
   const cOutlineColor = gl.getUniformLocation(circleProgram, 'uOutlineColor');
+  const cLighting = gl.getUniformLocation(circleProgram, 'uLighting');
+  const cLight = gl.getUniformLocation(circleProgram, 'uLight');
 
   // The square every circle is drawn in (-1 to 1, triangle strip), shared by both VAOs below.
   const squareBuffer = gl.createBuffer();
@@ -415,6 +429,213 @@ export function createRenderer(canvas) {
     grayBox = Boolean(on);
   }
 
+  // ---------- Lighting and soft shadows (step 10c) ----------
+  let lighting = true;                  // L key: lighting and shadows on or off
+  let light = new Float32Array(lightVector(SUN_BEARING, SUN_ELEVATION));
+  let sunBearing = SUN_BEARING;
+  let sunElevation = SUN_ELEVATION;
+  let shadowStrength = SHADOW_STRENGTH;
+  let shadowBlur = SHADOW_BLUR;
+  let weights = gaussianWeights(SHADOW_TAPS, SHADOW_BLUR);
+
+  // Lighting is used when it is on and the gray-box look (G) is off.
+  function lit() {
+    return lighting && !grayBox;
+  }
+
+  function setLighting(on) {
+    lighting = Boolean(on);
+  }
+
+  // Change the sun and the shadows: { bearing, elevation, strength, blur } (any of them).
+  // Missing or broken values keep the current ones; strength is kept in [0, 1] and blur in [0, 8].
+  function setLight(settings) {
+    if (!settings) {
+      return;
+    }
+    if (isNumber(settings.bearing)) sunBearing = settings.bearing;
+    if (isNumber(settings.elevation)) sunElevation = settings.elevation;
+    light = new Float32Array(lightVector(sunBearing, sunElevation));
+    if (isNumber(settings.strength)) shadowStrength = Math.min(1, Math.max(0, settings.strength));
+    if (isNumber(settings.blur)) {
+      const blur = Math.min(8, Math.max(0, settings.blur));
+      if (blur !== shadowBlur) {
+        shadowBlur = blur;
+        weights = gaussianWeights(SHADOW_TAPS, shadowBlur);   // only worked out again when it changes
+      }
+    }
+  }
+
+  // Shadow casters: the leaf mesh, moved by each leaf's height. Its own VAO, because this program's
+  // attribute locations are not the leaf program's.
+  const leafShadowProgram = createProgram(gl, leafShadowVertex, leafShadowFragment);
+  const lsProjection = gl.getUniformLocation(leafShadowProgram, 'uProjection');
+  const lsShadowDir = gl.getUniformLocation(leafShadowProgram, 'uShadowDir');
+  const leafShadowVao = gl.createVertexArray();
+  {
+    const mesh = buildLeafMesh();
+    gl.bindVertexArray(leafShadowVao);
+    const meshBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, mesh.vertices, gl.STATIC_DRAW);
+    attribute(gl.getAttribLocation(leafShadowProgram, 'aPosition'), 2, FLOATS_PER_VERTEX * 4, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, leafBuffer);
+    const ls = FLOATS_PER_LEAF * 4;
+    attribute(gl.getAttribLocation(leafShadowProgram, 'aLeaf'), 4, ls, 0, 1);
+    attribute(gl.getAttribLocation(leafShadowProgram, 'aFade'), 1, ls, 16, 1);
+    attribute(gl.getAttribLocation(leafShadowProgram, 'aHeight'), 1, ls, 24, 1);   // the 7th float
+    gl.bindVertexArray(null);
+  }
+
+  // Shadow casters: obstacles as capsules, from the obstacle buffer.
+  const obstacleShadowProgram = createProgram(gl, obstacleShadowVertex, obstacleShadowFragment);
+  const osProjection = gl.getUniformLocation(obstacleShadowProgram, 'uProjection');
+  const osShadowDir = gl.getUniformLocation(obstacleShadowProgram, 'uShadowDir');
+  const osRockHeight = gl.getUniformLocation(obstacleShadowProgram, 'uRockHeight');
+  const osTrunkHeight = gl.getUniformLocation(obstacleShadowProgram, 'uTrunkHeight');
+  const obstacleShadowVao = gl.createVertexArray();
+  gl.bindVertexArray(obstacleShadowVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, squareBuffer);
+  attribute(gl.getAttribLocation(obstacleShadowProgram, 'aCorner'), 2, 0, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, obstacleBuffer);
+  attribute(gl.getAttribLocation(obstacleShadowProgram, 'aCircle'), 4, 0, 0, 1);
+  gl.bindVertexArray(null);
+
+  // Blur and composite: full-screen squares (the ground bake's vertex shader just passes corners through).
+  const blurProgram = createProgram(gl, groundBakeVertex, blurFragment);
+  const blSource = gl.getUniformLocation(blurProgram, 'uSource');
+  const blSize = gl.getUniformLocation(blurProgram, 'uSize');
+  const blStep = gl.getUniformLocation(blurProgram, 'uStep');
+  const blWeights = gl.getUniformLocation(blurProgram, 'uWeights');
+  const compositeProgram = createProgram(gl, groundBakeVertex, shadowCompositeFragment);
+  const coShadow = gl.getUniformLocation(compositeProgram, 'uShadow');
+  const coCanvas = gl.getUniformLocation(compositeProgram, 'uCanvas');
+  const coColor = gl.getUniformLocation(compositeProgram, 'uShadowColor');
+  const coStrength = gl.getUniformLocation(compositeProgram, 'uStrength');
+  const blurVao = squareVao(gl.getAttribLocation(blurProgram, 'aCorner'));
+  const compositeVao = squareVao(gl.getAttribLocation(compositeProgram, 'aCorner'));
+
+  // The shadow buffer: two half-size textures, A and B, each with a framebuffer. Casters are drawn into
+  // A, blurred across into B, then down back into A, which the composite reads.
+  const shadowTex = [null, null];
+  const shadowFbo = [null, null];
+  let shadowWidth = 0;
+  let shadowHeight = 0;
+  let shadowBuildCount = 0;     // how many times the buffer was (re)made (the tests check it is rare)
+  let shadowFailed = false;     // the GPU could not draw into it: no shadows, everything else still works
+
+  // Make sure the shadow buffer exists at half the canvas size. Remakes it only when that size changed.
+  function ensureShadowBuffer() {
+    if (shadowFailed) {
+      return false;
+    }
+    const w = Math.max(1, Math.ceil(canvas.width / 2));
+    const h = Math.max(1, Math.ceil(canvas.height / 2));
+    if (shadowTex[0] && w === shadowWidth && h === shadowHeight) {
+      return true;
+    }
+    for (let i = 0; i < 2; i++) {
+      if (!shadowTex[i]) {
+        shadowTex[i] = gl.createTexture();
+        shadowFbo[i] = gl.createFramebuffer();
+      }
+      gl.bindTexture(gl.TEXTURE_2D, shadowTex[i]);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      // LINEAR: the composite stretches the half-size texture over the full screen smoothly. The blur reads
+      // texel centers exactly, so blending neighbours there changes nothing.
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo[i]);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, shadowTex[i], 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        shadowFailed = true;
+        console.warn('Could not make the shadow buffer; drawing without shadows.');
+        return false;
+      }
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    shadowWidth = w;
+    shadowHeight = h;
+    shadowBuildCount++;
+    return true;
+  }
+
+  // Steps 1 and 2 of the shadows: draw the casters into A, then blur A -> B -> A.
+  // Called before anything is drawn on the screen, because it changes the framebuffer and viewport.
+  function buildShadows(proj) {
+    if (!ensureShadowBuffer()) {
+      return false;
+    }
+    const dir = shadowOffset(1, Array.from(light));   // shadow movement per unit of height
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo[0]);
+    gl.viewport(0, 0, shadowWidth, shadowHeight);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    // MAX blending: each texel keeps the strongest coverage of anything drawn on it, so overlapping
+    // shadows never add up to something darker than one shadow.
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.MAX);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    if (leafCount > 0) {
+      gl.useProgram(leafShadowProgram);
+      gl.uniformMatrix3fv(lsProjection, false, proj);
+      gl.uniform2f(lsShadowDir, dir[0], dir[1]);
+      gl.bindVertexArray(leafShadowVao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, leafShape.count, leafCount);
+    }
+    if (obstacleCount > 0) {
+      gl.useProgram(obstacleShadowProgram);
+      gl.uniformMatrix3fv(osProjection, false, proj);
+      gl.uniform2f(osShadowDir, dir[0], dir[1]);
+      gl.uniform1f(osRockHeight, ROCK_HEIGHT);
+      gl.uniform1f(osTrunkHeight, TRUNK_HEIGHT);
+      gl.bindVertexArray(obstacleShadowVao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, obstacleCount);
+    }
+    gl.blendEquation(gl.FUNC_ADD);   // back to normal blending
+    gl.disable(gl.BLEND);
+
+    // Blur: A -> B across, then B -> A down.
+    gl.useProgram(blurProgram);
+    gl.uniform2f(blSize, shadowWidth, shadowHeight);
+    gl.uniform1fv(blWeights, weights);
+    gl.uniform1i(blSource, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindVertexArray(blurVao);
+    const passes = [[0, 1, 1 / shadowWidth, 0], [1, 0, 0, 1 / shadowHeight]];
+    for (const [from, to, sx, sy] of passes) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo[to]);
+      gl.bindTexture(gl.TEXTURE_2D, shadowTex[from]);
+      gl.uniform2f(blStep, sx, sy);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    gl.bindVertexArray(null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    return true;
+  }
+
+  // Step 3 of the shadows: lay the blurred shadow over the ground (normal blending is on by then).
+  function drawShadowComposite() {
+    gl.useProgram(compositeProgram);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, shadowTex[0]);
+    gl.uniform1i(coShadow, 0);
+    gl.uniform2f(coCanvas, canvas.width, canvas.height);
+    gl.uniform3f(coColor, 0.05, 0.04, 0.08);   // a dark blue-brown, warmer than plain black
+    gl.uniform1f(coStrength, shadowStrength);
+    gl.bindVertexArray(compositeVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
   // Filled obstacles, then (in debug view) the outlines. Called after the leaves are drawn.
   function drawCircles(proj) {
     if (obstacleCount === 0 && !(debug && leafCount > 0)) {
@@ -426,6 +647,8 @@ export function createRenderer(canvas) {
       gl.bindVertexArray(obstacleVao);
       gl.uniform1f(cLeafRadius, 0);
       gl.uniform1f(cOutline, 0);
+      gl.uniform1f(cLighting, lit() ? 1 : 0);
+      gl.uniform3fv(cLight, light);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, obstacleCount);
       if (debug) {
         gl.uniform1f(cOutline, 1);
@@ -474,6 +697,17 @@ export function createRenderer(canvas) {
     // because baking draws into the texture and changes the viewport, scissor, and blending.
     const texturedGround = hasWorld && !grayBox && bakeGround(rect.width, rect.height);
 
+    // Send this frame's leaf data to the GPU now: both the shadow pass and the leaf pass read it.
+    // Only the part in use is copied: bufferSubData(target, byte offset, source array, first element, count).
+    if (leafCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, leafBuffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, leafData, 0, leafCount * FLOATS_PER_LEAF);
+    }
+
+    // Step 10c: shadows are drawn offscreen first (only if something casts one), like the ground bake.
+    const shadowProj = projection(WORLD_WIDTH, WORLD_HEIGHT, canvas.width, canvas.height);
+    const shadows = hasWorld && lit() && (leafCount > 0 || obstacleCount > 0) && buildShadows(shadowProj);
+
     // Paint the whole canvas with the bar color first.
     gl.disable(gl.SCISSOR_TEST);
     gl.clearColor(0.05, 0.035, 0.03, 1.0);   // near-black brown bars
@@ -504,6 +738,11 @@ export function createRenderer(canvas) {
     // The void first, so the leaves are drawn on top of it.
     drawVoid(proj);
 
+    // Then the shadows over the ground and the void, under the leaves and obstacles (step 10c).
+    if (shadows) {
+      drawShadowComposite();
+    }
+
     if (leafCount > 0) {
       drawLeaves(proj);
     }
@@ -512,16 +751,13 @@ export function createRenderer(canvas) {
   }
 
   function drawLeaves(proj) {
-
-    // Send this frame's leaf data to the GPU. Only the part in use is copied:
-    // bufferSubData(target, byte offset in the buffer, source array, first element, element count).
-    gl.bindBuffer(gl.ARRAY_BUFFER, leafBuffer);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, leafData, 0, leafCount * FLOATS_PER_LEAF);
-
+    // (The leaf data was sent to the GPU at the start of render.)
     // Draw every leaf with ONE call. The scissor stays on, so a leaf can never be drawn over the bars.
     gl.useProgram(program);
     gl.uniformMatrix3fv(uProjection, false, proj);
     gl.uniform1f(uGrayBox, grayBox ? 1 : 0);
+    gl.uniform1f(uLighting, lit() ? 1 : 0);
+    gl.uniform3fv(uLight, light);
     const shape = grayBox ? rectShape : leafShape;
     gl.bindVertexArray(shape.vao);
     // The shape's vertices as one strip (24 triangles for the leaf, 2 for the rectangle),
@@ -531,7 +767,8 @@ export function createRenderer(canvas) {
   }
 
   return {
-    gl, render, setLeaves, setVoid, setObstacles, setDebug, setGrayBox,
-    groundBakes: () => bakes,   // how many times the ground was baked (for tests)
+    gl, render, setLeaves, setVoid, setObstacles, setDebug, setGrayBox, setLighting, setLight,
+    groundBakes: () => bakes,                // how many times the ground was baked (for tests)
+    shadowBuilds: () => shadowBuildCount,    // how many times the shadow buffer was made (for tests)
   };
 }

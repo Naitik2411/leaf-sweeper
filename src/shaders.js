@@ -1,6 +1,21 @@
 // GLSL shader source code, kept in one place.
 // Note: "#version 300 es" must be the very first characters of each shader string.
 
+import { SHADOW_TAPS } from './config.js';
+
+// Step 10c: how strong the two kinds of light are. Ambient light reaches every surface the same;
+// diffuse light (from the sun) depends on how much a surface faces the sun ("Lambert" lighting):
+//   brightness = AMBIENT + DIFFUSE * max(0, normal . sunDirection)
+// Dividing by the brightness of a flat surface (normal straight up) keeps flat things as bright as before,
+// so lighting only changes surfaces that tilt toward or away from the sun.
+const LIGHT_GLSL = `
+const float AMBIENT = 0.45;
+const float DIFFUSE = 0.55;
+float lightFactor(vec3 n, vec3 sun) {
+  float lambert = max(dot(n, sun), 0.0);
+  return (AMBIENT + DIFFUSE * lambert) / (AMBIENT + DIFFUSE * max(sun.z, 0.0001));
+}`;
+
 // Vertex shader: runs once per corner of each leaf.
 // With instancing, the GPU runs every vertex of the leaf mesh once for every leaf.
 //   aPosition    one vertex of the leaf shape, relative to its own center, in world units.
@@ -25,6 +40,7 @@ uniform mat3 uProjection;
 uniform float uGrayBox;
 flat out vec3 vColor;   // "flat": the same value for the whole leaf, not blended between corners
 flat out float vFade;
+flat out vec2 vRot;     // step 10c: cos and sin of the leaf's angle, to turn its pretend normal with it
 out float vY;           // not flat: blended across each triangle. The leaf's own y (scale 1, before turning)
 out float vHalfWidth;   // half the leaf's width at this point: |y| at each vertex, since every vertex is on the edge
 out float vAlong;
@@ -80,6 +96,7 @@ void main() {
     vColor = palette(aTint) * shade;
   }
   vFade = aFade;
+  vRot = vec2(c, s);
   vY = aPosition.y;
   vHalfWidth = abs(aPosition.y);
   vAlong = aAlong;
@@ -88,20 +105,25 @@ void main() {
 // Fragment shader: runs once per pixel a leaf covers.
 //   Gray-box (uGrayBox 1): base orange, darker or brighter per leaf (steps 4 to 9).
 //   Step 10a: an autumn color picked by the tint, plus a midrib, side veins, a darker rim,
-//   a slightly lighter stem end of the blade, and a darker stem. No lighting yet (step 10c).
+//   a slightly lighter stem end of the blade, and a darker stem.
+//   Step 10c: lit by the sun as if folded along the midrib (uLighting 1; the L key turns it off).
 export const leafFragment = `#version 300 es
 precision mediump float;
 flat in vec3 vColor;
 flat in float vFade;
+flat in vec2 vRot;
 in float vY;
 in float vHalfWidth;
 in float vAlong;
 // highp to match the vertex shader, which also reads uGrayBox: a uniform used by both shaders must
 // have the same precision in both, or the program fails to link.
 uniform highp float uGrayBox;
+uniform float uLighting;   // 1 = lit (step 10c), 0 = flat colors (L key)
+uniform vec3 uLight;       // unit vector toward the sun
 out vec4 outColor;
 
 const float BLADE_START = 0.16;   // along value where the stem meets the blade (see leafmesh.js)
+${LIGHT_GLSL}
 
 void main() {
   if (uGrayBox > 0.5) {
@@ -113,6 +135,21 @@ void main() {
   // 0 on the midrib, 1 at the edge. vY and vHalfWidth are both blended straight across each triangle,
   // so |y| / halfWidth is exact on the midrib (y = 0) and on the edge (|y| = halfWidth).
   float across = clamp(abs(vY) / max(vHalfWidth, 0.0001), 0.0, 1.0);
+
+  // Step 10c: light. A real leaf is not flat: it folds along the midrib and its edges curl up, like a
+  // shallow V. So each half's surface faces a little away from the midrib, more toward the edge:
+  //   tilt = tan(angle from flat) = 0.35 at the midrib (about 19 degrees) up to 0.80 at the edge (39)
+  // The upper half (y > 0) faces toward -y and the lower half toward +y, in the leaf's own space.
+  // The normal is then turned by the leaf's angle, like its corners, so a tumbling leaf's halves take
+  // turns facing the sun.
+  if (uLighting > 0.5) {
+    float side = vY >= 0.0 ? 1.0 : -1.0;
+    float tilt = 0.35 + 0.45 * across * across;
+    vec3 nLocal = normalize(vec3(0.0, -side * tilt, 1.0));
+    // Rotating (0, ny) by the angle: x = 0 * cos - ny * sin, y = 0 * sin + ny * cos.
+    vec3 n = vec3(-nLocal.y * vRot.y, nLocal.y * vRot.x, nLocal.z);
+    base *= lightFactor(n, uLight);
+  }
 
   // A little lighter toward the stem end of the leaf, a little darker toward the tip.
   base *= mix(1.10, 0.95, vAlong);
@@ -250,7 +287,10 @@ flat in float vRadius;
 flat in float vKind;
 uniform float uOutline;
 uniform vec4 uOutlineColor;
+uniform float uLighting;   // step 10c: 1 = lit, 0 = flat (L key)
+uniform vec3 uLight;       // unit vector toward the sun
 out vec4 outColor;
+${LIGHT_GLSL}
 
 void main() {
   float d = length(vLocal);
@@ -270,14 +310,33 @@ void main() {
   }
   float t = d / max(vRadius, 0.001);       // 0 at the center, 1 at the edge
   vec3 color;
+  vec2 radial = vLocal / max(vRadius, 0.001);   // from the center to this pixel; length t (0 to 1)
   if (vKind < 0.5) {
     color = mix(vec3(0.50, 0.49, 0.47), vec3(0.33, 0.32, 0.31), t * t);   // rock
+    if (uLighting > 0.5) {
+      // Step 10c: a rock is shaded as a dome. On a sphere the normal at a point is the direction from
+      // the center to it: across the circle that is (radial, sqrt(1 - t^2)), straight up in the middle
+      // and flat out at the rim.
+      vec3 n = vec3(radial, sqrt(max(0.0, 1.0 - t * t)));
+      color *= lightFactor(n, uLight);
+      // A small shiny highlight (Blinn-Phong): bright where the normal is halfway between the sun
+      // direction and the eye (straight up, looking down). The power 24 makes the spot small.
+      vec3 halfway = normalize(uLight + vec3(0.0, 0.0, 1.0));
+      color += vec3(0.18) * pow(max(dot(n, halfway), 0.0), 24.0);
+    }
   } else {
     float rings = 0.5 + 0.5 * sin(d * 0.9);                                 // trunk growth rings
     color = mix(vec3(0.42, 0.28, 0.16), vec3(0.34, 0.22, 0.12), rings * 0.6);
-    color = mix(color, vec3(0.24, 0.15, 0.08), smoothstep(0.85, 1.0, t)); // darker bark edge
+    float bark = smoothstep(0.85, 1.0, t);
+    color = mix(color, vec3(0.24, 0.15, 0.08), bark);                       // darker bark edge
+    if (uLighting > 0.5) {
+      // Step 10c: the cut top is flat (lit like the ground), but the bark around it faces outward and a
+      // little up, so the rim is lit on the sun side and dark on the far side.
+      vec3 rimNormal = normalize(vec3(radial, 0.4));
+      color *= mix(1.0, lightFactor(rimNormal, uLight), bark);
+    }
   }
-  outColor = vec4(color, inside);
+  outColor = vec4(min(color, vec3(1.0)), inside);
 }`;
 
 
@@ -425,4 +484,131 @@ in vec2 vUv;
 out vec4 outColor;
 void main() {
   outColor = texture(uGround, vUv);
+}`;
+
+
+// ---------- Soft shadows (step 10c) ----------
+// Each frame: 1. draw every leaf and obstacle as a white shape on black into a half-size offscreen
+// texture (its "shadow coverage", 0 to 1), moved away from the sun by its height; overlapping shapes
+// are combined with MAX blending, so a pile's shadow is no darker than one leaf's. 2. Blur it twice
+// (across, then down). 3. Lay it over the ground as a dark tint, before the leaves and obstacles.
+
+// Leaf shadows, vertex shader: the leaf, placed as in leafVertex, then moved by its height.
+//   aHeight     how high the leaf flies (from its speed, packed by renderer.js)
+//   uShadowDir  how far the shadow moves per unit of height (from lightVector and shadowOffset)
+export const leafShadowVertex = `#version 300 es
+in vec2 aPosition;
+in vec4 aLeaf;
+in float aFade;
+in float aHeight;
+uniform mat3 uProjection;
+uniform vec2 uShadowDir;
+flat out float vCover;
+
+void main() {
+  vec2 p = aPosition * aLeaf.w;
+  float c = cos(aLeaf.z);
+  float s = sin(aLeaf.z);
+  vec2 world = vec2(p.x * c - p.y * s, p.x * s + p.y * c) + aLeaf.xy + uShadowDir * aHeight;
+  vec3 clip = uProjection * vec3(world, 1.0);
+  gl_Position = vec4(clip.xy, 0.0, 1.0);
+  vCover = clamp(aFade, 0.0, 1.0);   // a fading leaf casts a fading shadow
+}`;
+
+export const leafShadowFragment = `#version 300 es
+precision mediump float;
+flat in float vCover;
+out vec4 outColor;
+void main() {
+  outColor = vec4(vCover, vCover, vCover, 1.0);
+}`;
+
+// Obstacle shadows, vertex shader. An upright stump (a short cylinder) casts a "capsule": the base
+// circle swept along the line to where the top's shadow lands. Rocks use the same shape (a fair match
+// for a dome). The square drawn is just big enough to hold the capsule.
+//   aCircle  (x, y, radius, kind) from the obstacle buffer; kind 0 = rock, 1 = trunk
+export const obstacleShadowVertex = `#version 300 es
+in vec2 aCorner;
+in vec4 aCircle;
+uniform mat3 uProjection;
+uniform vec2 uShadowDir;
+uniform float uRockHeight;    // a rock is this many times its radius tall
+uniform float uTrunkHeight;   // and a stump this many
+out vec2 vLocal;              // this point, relative to the obstacle's base center
+flat out vec2 vTip;           // where the top's shadow lands, relative to the base center
+flat out float vRadius;
+
+void main() {
+  float r = aCircle.z;
+  float h = r * (aCircle.w < 0.5 ? uRockHeight : uTrunkHeight);
+  vec2 tip = uShadowDir * h;
+  vec2 extent = vec2(r + abs(tip.x) * 0.5 + 3.0, r + abs(tip.y) * 0.5 + 3.0);
+  vLocal = tip * 0.5 + aCorner * extent;   // a box around the middle of the capsule
+  vTip = tip;
+  vRadius = r;
+  vec3 clip = uProjection * vec3(aCircle.xy + vLocal, 1.0);
+  gl_Position = vec4(clip.xy, 0.0, 1.0);
+}`;
+
+// Obstacle shadows, fragment shader: inside the capsule = distance to the line segment from the base
+// (0, 0) to the tip is less than the radius. The closest point on the segment is tip * h, with
+//   h = clamp(dot(p, tip) / dot(tip, tip), 0, 1)       (0 = the base end, 1 = the tip end)
+export const obstacleShadowFragment = `#version 300 es
+precision highp float;
+in vec2 vLocal;
+flat in vec2 vTip;
+flat in float vRadius;
+out vec4 outColor;
+
+void main() {
+  float len2 = dot(vTip, vTip);
+  float h = len2 > 1e-6 ? clamp(dot(vLocal, vTip) / len2, 0.0, 1.0) : 0.0;   // no divide by zero
+  float d = length(vLocal - vTip * h);
+  float aa = max(fwidth(d), 0.001);
+  float cover = 1.0 - smoothstep(vRadius - aa, vRadius + aa, d);
+  if (cover <= 0.0) {
+    discard;
+  }
+  outColor = vec4(cover, cover, cover, 1.0);
+}`;
+
+// Blur, fragment shader (with groundBakeVertex as its full-screen square). One pass blurs in one
+// direction: each texel becomes a weighted average of itself and SHADOW_TAPS texels on each side.
+// Two passes (across, then down) give the same result as a full 2D Gaussian blur, for far fewer reads:
+// 2 x 13 = 26 reads per texel instead of 13 x 13 = 169. That works because the Gaussian "separates":
+// e^-(x^2 + y^2) = e^-x^2 * e^-y^2.
+//   uStep     one texel in the blur direction, in texture coordinates: (1/width, 0) or (0, 1/height)
+//   uWeights  from gaussianWeights in lighting.js: the center, then one side (they add up to 1)
+export const blurFragment = `#version 300 es
+precision highp float;
+uniform sampler2D uSource;
+uniform vec2 uSize;
+uniform vec2 uStep;
+uniform float uWeights[${SHADOW_TAPS + 1}];
+out vec4 outColor;
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uSize;   // this texel's center
+  float sum = texture(uSource, uv).r * uWeights[0];
+  for (int i = 1; i <= ${SHADOW_TAPS}; i++) {
+    vec2 offset = uStep * float(i);
+    sum += (texture(uSource, uv + offset).r + texture(uSource, uv - offset).r) * uWeights[i];
+  }
+  outColor = vec4(sum, sum, sum, 1.0);
+}`;
+
+// Composite, fragment shader (also with groundBakeVertex): lays the blurred shadow over the screen as a
+// dark tint. Alpha = strength x coverage, so normal blending darkens the ground by up to `strength`.
+// The scissor test keeps it inside the world, so the bars are never darkened.
+export const shadowCompositeFragment = `#version 300 es
+precision mediump float;
+uniform sampler2D uShadow;
+uniform vec2 uCanvas;
+uniform vec3 uShadowColor;
+uniform float uStrength;
+out vec4 outColor;
+
+void main() {
+  float cover = texture(uShadow, gl_FragCoord.xy / uCanvas).r;
+  outColor = vec4(uShadowColor, uStrength * cover);
 }`;

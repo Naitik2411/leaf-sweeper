@@ -1,11 +1,12 @@
 // Tests for packLeaves: copying leaves into the flat array the GPU reads.
-// Step 10a layout: 6 floats per leaf, x, y, angle, scale, fade, tint.
+// Step 10c layout: 7 floats per leaf, x, y, angle, scale, fade, tint, height (from the leaf's speed).
 // Run with:  node tests/pack.test.js   (packLeaves is pure: no WebGL is needed)
 
 import { test, assert, report } from './harness.js';
 import { packLeaves, FLOATS_PER_LEAF } from '../src/renderer.js';
+import { LEAF_LIFT_MAX, WIND_MAX_SPEED } from '../src/config.js';
 
-const F = 6;   // floats per leaf
+const F = 7;   // floats per leaf
 
 function leaf(x, y, angle, scale, fade, tint, vx = 0, vy = 0) {
   const l = { x, y, vx, vy, angle, scale };
@@ -14,14 +15,14 @@ function leaf(x, y, angle, scale, fade, tint, vx = 0, vy = 0) {
   return l;
 }
 
-test('6 floats per leaf', () => {
+test('7 floats per leaf', () => {
   assert(FLOATS_PER_LEAF === F, `FLOATS_PER_LEAF ${FLOATS_PER_LEAF}`);
 });
 
-test('writes x, y, angle, scale, fade, tint for each leaf, in order', () => {
-  const out = new Float32Array(12);
+test('writes x, y, angle, scale, fade, tint, height for each leaf, in order', () => {
+  const out = new Float32Array(14);
   packLeaves([leaf(1, 2, 0.5, 1.25, 0.75, 0.125), leaf(-3, 4, 1.5, 0.75, 0.25, 0.875)], out);
-  const expected = [1, 2, 0.5, 1.25, 0.75, 0.125, -3, 4, 1.5, 0.75, 0.25, 0.875];
+  const expected = [1, 2, 0.5, 1.25, 0.75, 0.125, 0, -3, 4, 1.5, 0.75, 0.25, 0.875, 0];
   assert(expected.every((v, i) => out[i] === v), `got ${Array.from(out)}`);
 });
 
@@ -49,12 +50,32 @@ test('tint is kept between 0 and 1, and a NaN tint becomes 0.5', () => {
   assert(out[5] === 1 && out[F + 5] === 0 && out[2 * F + 5] === 0.5, `tints ${out[5]}, ${out[F + 5]}, ${out[2 * F + 5]}`);
 });
 
+test('height comes from the speed: 0 when still, LEAF_LIFT_MAX at a Gale (either direction)', () => {
+  const out = new Float32Array(3 * F);
+  packLeaves([
+    leaf(0, 0, 0, 1, 1, 0.5, 0, 0),
+    leaf(0, 0, 0, 1, 1, 0.5, WIND_MAX_SPEED * 0.6, -WIND_MAX_SPEED * 0.8),   // speed exactly a Gale
+    leaf(0, 0, 0, 1, 1, 0.5, WIND_MAX_SPEED / 2, 0),
+  ], out);
+  assert(out[6] === 0, `still: ${out[6]}`);
+  assert(Math.abs(out[F + 6] - LEAF_LIFT_MAX) < 1e-5, `Gale: ${out[F + 6]}`);
+  assert(Math.abs(out[2 * F + 6] - LEAF_LIFT_MAX / 2) < 1e-5, `half: ${out[2 * F + 6]}`);
+});
+
+test('a missing or broken velocity gives height 0', () => {
+  const out = new Float32Array(2 * F);
+  const a = { x: 0, y: 0, angle: 0, scale: 1 };
+  const b = { x: 0, y: 0, angle: 0, scale: 1, vx: NaN, vy: 5 };
+  packLeaves([a, b], out);
+  assert(out[6] === 0 && out[F + 6] === 0, `heights ${out[6]}, ${out[F + 6]}`);
+});
+
 test('returns the number of leaves written', () => {
   const out = new Float32Array(10 * F);
   assert(packLeaves([leaf(0, 0, 0, 1), leaf(0, 0, 0, 1), leaf(0, 0, 0, 1)], out) === 3, 'count');
 });
 
-test('velocity is not written', () => {
+test('velocity itself is not written (only the height made from it)', () => {
   const out = new Float32Array(F);
   packLeaves([leaf(1, 2, 3, 1, 1, 0.5, 999, -999)], out);
   assert(!Array.from(out).includes(999) && !Array.from(out).includes(-999), `got ${Array.from(out)}`);
@@ -97,7 +118,7 @@ test('more leaves than the array holds are cut at its capacity', () => {
   assert(out[F] === 2, 'second leaf missing');
 });
 
-test('an array with a partial slot (length not a multiple of 6) never overflows', () => {
+test('an array with a partial slot (length not a multiple of 7) never overflows', () => {
   const out = new Float32Array(F + 4);   // room for 1 whole leaf
   assert(packLeaves([leaf(1, 1, 0, 1), leaf(2, 2, 0, 1)], out) === 1, 'count');
   assert(out[F] === 0 && out[F + 3] === 0, 'wrote into the partial slot');
