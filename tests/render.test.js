@@ -1,8 +1,8 @@
-// Rendering tests (steps 2 to 10c). These need a real browser with WebGL2, so they only run from tests/index.html.
+// Rendering tests (steps 2 to 10d). These need a real browser with WebGL2, so they only run from tests/index.html.
 // Each test draws into a hidden-size canvas, then reads pixels back and checks their color.
 // Steps 2 to 9 test the gray-box look (orange rectangles), which the G key still shows, so they use
 // createGrayRenderer. The step 10a tests check the new leaf shape and colors (with lighting off, the L key,
-// so shadows do not change the pixels they compare), the 10b tests the ground, the 10c tests lighting and shadows.
+// so shadows do not change the pixels they compare), the 10b tests the ground, the 10c tests lighting and shadows, the 10d tests the void swirl.
 
 import { test, assert } from './harness.js';
 import { createRenderer, createProgram, createNoiseTexture } from '../src/renderer.js';
@@ -1038,5 +1038,170 @@ test('render 10c: no WebGL errors with lighting, shadows, the void, obstacles, d
   renderer.render();
   renderer.setLight({ bearing: NaN, elevation: 'low', strength: -1, blur: 99 });   // broken values are ignored
   renderer.render();
+  assert(renderer.gl.getError() === renderer.gl.NO_ERROR, 'gl.getError() reported a problem');
+});
+
+// ---------- Step 10d: the void swirl ----------
+
+// The void alone (no leaves) on a 1600 x 900 canvas, at a given game time and glow.
+// voidAt = null draws the same scene without the void, to compare the ground.
+function drawSwirl({ time = 0, glow = 0, grayBox = false, voidAt = VOID } = {}) {
+  const canvas = makeCanvas(1600, 900);
+  const renderer = createRenderer(canvas);
+  renderer.setGrayBox(grayBox);
+  renderer.setVoid(voidAt ? { ...voidAt, time, glow } : null);
+  renderer.setLeaves([]);
+  renderer.render();
+  return { canvas, renderer, at: readAll(renderer, canvas) };
+}
+
+// Brightness at n points around a circle of radius r (angle 0 = right, counterclockwise).
+function around(at, r, n = 72) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const a = (2 * Math.PI * i) / n;
+    out.push(brightness(at(r * Math.cos(a), r * Math.sin(a))));
+  }
+  return out;
+}
+
+test('render 10d: the center of the void is its darkest point', () => {
+  const { at } = drawSwirl({ time: 0.5 });
+  const center = brightness(at(0, 0));
+  for (const r of [60, 90, 140, 200]) {
+    const ring = around(at, r, 36);
+    assert(center < Math.min(...ring), `center ${center}, darkest at r ${r}: ${Math.min(...ring)}`);
+  }
+});
+
+test('render 10d: spiral arms: at a fixed distance the brightness changes around the circle', () => {
+  const ring = around(drawSwirl({ time: 0.5 }).at, 50);
+  const range = Math.max(...ring) - Math.min(...ring);
+  assert(range > 20, `brightness around r = 50 only varies by ${range}`);
+});
+
+test('render 10d: the pattern turns counterclockwise over time', () => {
+  // Compare the ring at r = 50 at two times; find the turn that best lines them up.
+  const n = 180;
+  const before = around(drawSwirl({ time: 1.0 }).at, 50, n);
+  const after = around(drawSwirl({ time: 1.16 }).at, 50, n);
+  let best = 0;
+  let bestError = Infinity;
+  for (let k = -30; k <= 30; k++) {   // turns of k * 2 degrees, from -60 to +60 degrees
+    let error = 0;
+    for (let i = 0; i < n; i++) {
+      const d = after[(i + k + n) % n] - before[i];   // after, k steps counterclockwise, vs before
+      error += d * d;
+    }
+    if (error < bestError) { bestError = error; best = k; }
+  }
+  const turned = (best * 2 * Math.PI) / n;   // radians
+  // The arms turn at pi rad/s, so 0.5 rad in 0.16 s. The twisted lawn under them stays still, so the
+  // whole picture lines up best at a bit less.
+  assert(turned > 0.15 && turned < 0.6, `turned ${(turned * 180 / Math.PI).toFixed(1)} degrees (should be counterclockwise, up to 29)`);
+});
+
+test('render 10d: no winding: after 10 minutes the swirl has no more fine rings than after 1 second', () => {
+  // Count brightness jumps along 8 lines from the center outward (r 20 to 200). Winding (inside turning
+  // faster than outside) would pack more and more rings onto each line as time goes on.
+  const jumps = (time) => {
+    const { at } = drawSwirl({ time });
+    let count = 0;
+    for (let k = 0; k < 8; k++) {
+      const a = (2 * Math.PI * k) / 8;
+      let prev = null;
+      for (let r = 20; r <= 200; r += 1) {
+        const b = brightness(at(r * Math.cos(a), r * Math.sin(a)));
+        if (prev !== null && Math.abs(b - prev) > 6) count++;
+        prev = b;
+      }
+    }
+    return count;
+  };
+  const early = jumps(1);
+  const late = jumps(600);
+  assert(late <= early * 1.4 + 6, `after 1 s: ${early} jumps, after 10 minutes: ${late}`);
+});
+
+test('render 10d: the same time gives the same picture (it only moves with game time)', () => {
+  const a = around(drawSwirl({ time: 2 }).at, 50, 36);
+  const b = around(drawSwirl({ time: 2 }).at, 50, 36);
+  a.forEach((v, i) => assert(Math.abs(v - b[i]) <= 3, `point ${i}: ${v} vs ${b[i]}`));
+});
+
+test('render 10d: outside the pull radius the ground is untouched', () => {
+  const swirl = drawSwirl({ time: 0.5, glow: 1 }).at;
+  const plain = drawSwirl({ voidAt: null }).at;
+  for (const r of [235, 300, 400]) {
+    for (let i = 0; i < 24; i++) {
+      const a = (2 * Math.PI * i) / 24;
+      const [x, y] = [r * Math.cos(a), r * Math.sin(a)];
+      if (Math.abs(y) > 440) continue;   // stay inside the world
+      assertColor(swirl(x, y), plain(x, y), `r ${r}, point ${i}`);
+    }
+  }
+});
+
+test('render 10d: the ground under the swirl is changed (twisted and darkened toward the center)', () => {
+  const swirl = drawSwirl({ time: 0.5 }).at;
+  const plain = drawSwirl({ voidAt: null }).at;
+  let diff = 0;
+  for (let i = 0; i < 36; i++) {
+    const a = (2 * Math.PI * i) / 36;
+    const p = [100 * Math.cos(a), 100 * Math.sin(a)];
+    const s = swirl(...p);
+    const g = plain(...p);
+    diff += Math.abs(s[0] - g[0]) + Math.abs(s[1] - g[1]) + Math.abs(s[2] - g[2]);
+  }
+  assert(diff / 36 > 6, `the ground at r = 100 changed by only ${(diff / 36).toFixed(1)} on average`);
+});
+
+test('render 10d: a stronger glow makes the rim brighter', () => {
+  const sum = (ring) => ring.reduce((a, b) => a + b, 0);
+  const dim = sum(around(drawSwirl({ time: 0.5, glow: 0 }).at, 45));
+  const bright = sum(around(drawSwirl({ time: 0.5, glow: 1 }).at, 45));
+  assert(bright > dim + 72 * 10, `glow 0: ${dim}, glow 1: ${bright} (should be at least 10 brighter per point)`);
+});
+
+test('render 10d: the violet glow is cool: blue above green near the rim', () => {
+  const { at } = drawSwirl({ time: 0.5, glow: 1 });
+  let blueOverGreen = 0;
+  for (let i = 0; i < 36; i++) {
+    const a = (2 * Math.PI * i) / 36;
+    const c = at(45 * Math.cos(a), 45 * Math.sin(a));
+    if (c[2] > c[1]) blueOverGreen++;
+  }
+  assert(blueOverGreen >= 30, `only ${blueOverGreen} of 36 rim points are bluish`);
+});
+
+test('render 10d: G gives back the old flat disc and ring', () => {
+  const { at } = drawSwirl({ time: 0.5, glow: 1, grayBox: true });
+  assertColor(at(120, 0), GROUND, 'between the disc and the ring');
+  assert(brightness(at(0, 0)) < brightness(GROUND) - 20, 'no dark disc');
+  const ring = around(at, 30, 36);
+  assert(Math.max(...ring) - Math.min(...ring) <= 3, 'the old disc has no arms');
+});
+
+test('render 10d: the void is still one plain draw call per frame', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  renderer.setVoid({ ...VOID, time: 1, glow: 0.5 });
+  renderer.setLeaves([]);
+  renderer.render();   // first frame also bakes the ground
+  const counts = countDraws(renderer.gl);
+  renderer.render();
+  assert(counts.plain === 2 && counts.instanced === 0, `${counts.plain} plain (ground + void), ${counts.instanced} instanced`);
+});
+
+test('render 10d: broken time or glow values do not break the frame', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  renderer.setLeaves(spawnLeaves(200, 2));
+  for (const extra of [{ time: NaN, glow: 0.5 }, { time: 1, glow: Infinity }, { time: 'now', glow: -3 }, {}]) {
+    renderer.setVoid({ ...VOID, ...extra });
+    renderer.render();
+    const c = pixelAtWorld(renderer, canvas, 0, 0);
+    assert(c.every(Number.isFinite) && brightness(c) < brightness(GROUND), `extra ${JSON.stringify(extra)}: center (${c})`);
+  }
   assert(renderer.gl.getError() === renderer.gl.NO_ERROR, 'gl.getError() reported a problem');
 });

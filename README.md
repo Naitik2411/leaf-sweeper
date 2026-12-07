@@ -31,6 +31,7 @@ node tests/leafmesh.test.js
 node tests/tint.test.js
 node tests/crowd.test.js
 node tests/lighting.test.js
+node tests/vortex.test.js
 node tests/play.test.js
 ```
 
@@ -69,6 +70,7 @@ src/game.js       counter, timer, win, how many leaves +100 may add (no WebGL)
 src/control.js    mouse-aim wind: aim, turn limit, build-up (no WebGL)
 src/crowd.js      pile rules: leaves per square, spreading, shelter (no WebGL)
 src/lighting.js   the sun, shadow offsets, leaf height, blur weights (no WebGL)
+src/vortex.js     the void's spiral arms and capture glow (no WebGL)
 src/random.js     seeded random numbers (no WebGL)
 src/fps.js        FPS counter (no WebGL)
 src/renderer.js   WebGL setup, the ground baked into a texture, soft shadows (offscreen buffer and blur), instanced leaves, the void, instanced obstacles and debug rings
@@ -96,4 +98,5 @@ libs/             third-party libraries: Tweakpane 4.0.5 (MIT license)
 - [x] Step 10a: Bézier leaf shape and autumn colors, gray-box look on G
 - [x] Step 10b: ground texture (an autumn lawn from our own noise on the GPU, baked once)
 - [x] Step 10c: lighting (folded leaves, domed rocks, lit bark) and soft shadows that show how high things are
-- [ ] Step 10d onward: see the build order
+- [x] Step 10d: the void as a turning violet vortex that twists the lawn into it and glows when it swallows leaves
+- [ ] Step 10e onward: see the build order

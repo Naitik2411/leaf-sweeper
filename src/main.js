@@ -6,6 +6,7 @@ import { createGame, updateGame, addLeavesToGame, formatTime, leavesToAdd } from
 import { createWindControl, setPointer, stepWindControl, pointerToWorld } from './control.js';
 import { createNoise } from './noise.js';
 import { createCrowd, countCells, shelterLeaves, spreadLeaves } from './crowd.js';
+import { updateGlow } from './vortex.js';
 import { createLoop } from './loop.js';
 import { createFpsCounter } from './fps.js';
 import { createControls } from './ui.js';
@@ -46,6 +47,8 @@ try {
   let debugView = false;              // D: collision circles of obstacles and leaves
   let grayBoxView = false;            // G: the gray-box look (orange rectangles), for comparison
   let lightingView = true;            // L: lighting and soft shadows (step 10c), on or off
+  let voidTime = 0;                   // step 10d: game time for the swirl (it stops while paused)
+  let voidGlow = 0;                   // step 10d: the capture glow, 0 to 1
   let leaves = spawnLeaves(LEAF_COUNT, LEAF_SEED);   // 1000 still leaves, same layout every load
   let game = createGame(leaves.length);              // counter, timer, win
   let round = 0;          // each reset uses a new seed, so each round has a new layout
@@ -269,12 +272,17 @@ try {
       spreadLeaves(crowd, leaves, dt, rules);
       advanceGusts(gusts, wind, dt);   // then time moves on and the gust pattern drifts downwind
       const removed = removeFinished(leaves);   // leaves the void has finished with (swap-and-pop)
+      voidTime += dt;                                  // the swirl turns with game time
+      voidGlow = updateGlow(voidGlow, removed, dt);    // and glows for a moment after each capture
       updateGame(game, { dt, windSpeed: settings.speed, removed, remaining: leaves.length });
       updateMs = performance.now() - t0;
     },
     render() {
       const t0 = performance.now();
-      renderer.setVoid({ x: VOID_X, y: VOID_Y, discRadius: VOID_DISC_RADIUS, ringRadius: settings.voidRadius });
+      renderer.setVoid({
+        x: VOID_X, y: VOID_Y, discRadius: VOID_DISC_RADIUS, ringRadius: settings.voidRadius,
+        time: voidTime, glow: voidGlow,
+      });
       renderer.setLeaves(leaves);
       renderer.setLight({ bearing: settings.sunBearing, elevation: settings.sunElevation,
         strength: settings.shadowStrength, blur: settings.shadowBlur });   // cheap: the Tuning sliders can change them

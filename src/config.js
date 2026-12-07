@@ -136,3 +136,11 @@ export const TRUNK_HEIGHT = 0.6;     // and a stump this many
 export const SHADOW_STRENGTH = 0.4;  // a full shadow makes the ground 40% darker
 export const SHADOW_BLUR = 2.5;      // blur width (Gaussian sigma) in shadow-buffer texels (half screen size)
 export const SHADOW_TAPS = 6;        // texels read on each side of the center in each blur pass
+
+// Step 10d: the void's swirl (see src/vortex.js and voidFragment in src/shaders.js). Visual only.
+export const VORTEX_ARMS = 3;           // spiral arms
+export const VORTEX_ARM_TWIST = 1.2;    // how tightly the arms curl (radians per unit of ln(distance))
+export const VORTEX_SPIN = Math.PI;     // radians per second: half a turn per second, the whole pattern at once
+export const VORTEX_RADIUS = 70;        // the dark core and strong arms; they fade out by the pull radius
+export const GLOW_DECAY = 0.5;          // seconds for the capture glow to fade to 37%
+export const GLOW_PER_LEAF = 0.08;      // glow added by each swallowed leaf (the glow is capped at 1)

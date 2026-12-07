@@ -1,7 +1,9 @@
 // GLSL shader source code, kept in one place.
 // Note: "#version 300 es" must be the very first characters of each shader string.
 
-import { SHADOW_TAPS } from './config.js';
+import {
+  SHADOW_TAPS, VORTEX_ARMS, VORTEX_ARM_TWIST, VORTEX_SPIN, VORTEX_RADIUS,
+} from './config.js';
 
 // Step 10c: how strong the two kinds of light are. Ambient light reaches every surface the same;
 // diffuse light (from the sun) depends on how much a surface faces the sun ("Lambert" lighting):
@@ -188,7 +190,62 @@ void main() {
 }`;
 
 
-// ---------- The void (step 7, gray-box look; the swirl shader replaces it in step 10) ----------
+// ---------- Our Perlin noise on the GPU (step 10b; also used by the void swirl, step 10d) ----------
+// Our 3D Perlin noise (src/noise.js), the same steps in GLSL. The shuffled 0 to 255 table comes in as a
+// 256 x 1 texture, uPerm (one byte per texel, read back as value / 255). Because the table and the steps
+// are the same, perlin(p) here gives the same value as noise(x, y, z) in JavaScript (a test checks it).
+// Included in other shaders as text, so it has no "#version" line of its own.
+export const perlinGlsl = `
+uniform highp sampler2D uPerm;
+
+// perm[i] in noise.js: the table entry at i, wrapped to 0..255 (the JS table is stored twice instead).
+// texelFetch reads one texel by its whole-number position, with no filtering.
+int perm(int i) {
+  return int(texelFetch(uPerm, ivec2(i & 255, 0), 0).r * 255.0 + 0.5);
+}
+
+// fade(t) = 6t^5 - 15t^4 + 10t^3: flat at both ends, so there are no creases at the cube edges.
+float fadeCurve(float t) {
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+// Dot product with one of 12 gradient directions, picked by the low 4 bits of the hash (as in noise.js).
+float grad(int hash, float x, float y, float z) {
+  int h = hash & 15;
+  float u = h < 8 ? x : y;
+  float v = h < 4 ? y : ((h == 12 || h == 14) ? x : z);
+  return ((h & 1) == 0 ? u : -u) + ((h & 2) == 0 ? v : -v);
+}
+
+float perlin(vec3 p) {
+  vec3 f = floor(p);
+  // Which unit cube (wrapped to 0..255; & works on negative ints too, as in JavaScript) and where inside it.
+  int X = int(f.x) & 255;
+  int Y = int(f.y) & 255;
+  int Z = int(f.z) & 255;
+  vec3 q = p - f;
+  float u = fadeCurve(q.x);
+  float v = fadeCurve(q.y);
+  float w = fadeCurve(q.z);
+  // Hash the 8 corners of the cube.
+  int A = perm(X) + Y;
+  int AA = perm(A) + Z;
+  int AB = perm(A + 1) + Z;
+  int B = perm(X + 1) + Y;
+  int BA = perm(B) + Z;
+  int BB = perm(B + 1) + Z;
+  // Blend the 8 corner values: along x, then y, then z. mix(a, b, t) is lerp(t, a, b) in noise.js.
+  float value = mix(
+    mix(mix(grad(perm(AA), q.x, q.y, q.z), grad(perm(BA), q.x - 1.0, q.y, q.z), u),
+        mix(grad(perm(AB), q.x, q.y - 1.0, q.z), grad(perm(BB), q.x - 1.0, q.y - 1.0, q.z), u), v),
+    mix(mix(grad(perm(AA + 1), q.x, q.y, q.z - 1.0), grad(perm(BA + 1), q.x - 1.0, q.y, q.z - 1.0), u),
+        mix(grad(perm(AB + 1), q.x, q.y - 1.0, q.z - 1.0), grad(perm(BB + 1), q.x - 1.0, q.y - 1.0, q.z - 1.0), u), v),
+    w);
+  return clamp(value, -1.0, 1.0);
+}
+`;
+
+// ---------- The void (step 7 disc and ring; step 10d swirl) ----------
 
 // Vertex shader: places one square around the void.
 //   aCorner     a corner of the square, from -1 to 1
@@ -208,38 +265,108 @@ void main() {
   gl_Position = vec4(clip.xy, 0.0, 1.0);
 }`;
 
-// Fragment shader: for each pixel of the square, d = distance from the void's center.
-//   d < disc radius            dark disc, a little lighter toward its edge
-//   d close to ring radius     faint ring, 2 world units wide
-//   anything else              nothing (alpha 0, so the ground shows)
-// fwidth(d) is how much d changes from one pixel to the next. Using it as the width of the
-// smoothstep gives edges about one pixel soft at any zoom, instead of jagged "stair steps".
+// Fragment shader, for each pixel of the square around the void (d = distance from its center).
+//   Gray-box look (G, step 7): a dark disc, a little lighter toward its edge, and a faint ring at the pull
+//   radius, 2 world units wide; nothing anywhere else (alpha 0, so the ground shows).
+//   Step 10d: a vortex inside the pull radius, drawn opaque over the ground:
+//     1. the lawn twisted into the pit: the baked ground texture read at a point turned back by phi and
+//        pushed outward ("pinched"), more strongly toward the center. The twist stays still: a turning
+//        patch of lawn joined to still lawn at the pull radius would wind up tighter and tighter;
+//     2. a near-black core fading out by VORTEX_RADIUS;
+//     3. 3 dim violet spiral arms (armBrightness in vortex.js) turning as one piece, wobbled by our noise;
+//     4. a violet glow around the rim, brighter for a moment after leaves are swallowed (uGlow);
+//     5. the same faint ring at the pull radius.
+//   At the pull radius every effect has faded to 0, so the vortex meets the ground with no seam.
+// fwidth(d) is how much d changes from one pixel to the next. Using it as the width of the smoothstep
+// gives edges about one pixel soft at any zoom, instead of jagged "stair steps".
 export const voidFragment = `#version 300 es
 precision highp float;   // distances up to about 224 units: mediump could blur the 2-unit ring
+precision highp int;
 in vec2 vLocal;
+uniform vec2 uCenter;
 uniform float uDiscRadius;
 uniform float uRingRadius;
+uniform float uGrayBox;     // 1 = step 7 disc and ring (G key)
+uniform float uTime;        // game time in seconds (stops while paused)
+uniform float uGlow;        // capture glow, 0 to 1
+uniform sampler2D uGround;  // the baked lawn (step 10b)
+uniform float uHasGround;   // 0 if the lawn could not be baked: use the flat ground color instead
+uniform vec2 uWorld;        // the world's size, 1600 x 900
 out vec4 outColor;
+${perlinGlsl}
+
+const float ARMS = ${VORTEX_ARMS.toFixed(1)};
+const float TWIST = ${VORTEX_ARM_TWIST.toFixed(4)};
+const float SPIN = ${VORTEX_SPIN.toFixed(6)};   // radians per second, the whole pattern at once
+const float VORTEX = ${VORTEX_RADIUS.toFixed(1)};
+
+// Turn a point counterclockwise by angle a.
+vec2 rotate(vec2 p, float a) {
+  float c = cos(a);
+  float s = sin(a);
+  return vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+}
 
 void main() {
   float d = length(vLocal);
   float aa = max(fwidth(d), 0.001);
-
-  // Disc: 1 inside, 0 outside, with a soft one-pixel edge.
-  float disc = 1.0 - smoothstep(uDiscRadius - aa, uDiscRadius + aa, d);
-  vec3 discColor = mix(vec3(0.02, 0.012, 0.01), vec3(0.07, 0.045, 0.035), d / max(uDiscRadius, 0.001));
-
   // Ring: 1 within 1 world unit of the ring radius, fading out over one more pixel.
   float ring = 1.0 - smoothstep(1.0, 1.0 + aa, abs(d - uRingRadius));
   vec3 ringColor = vec3(0.32, 0.23, 0.16);
 
-  // The disc wins where both overlap. The ring is drawn half see-through, so it stays faint.
-  float alpha = max(disc, ring * 0.5);
-  vec3 color = disc > 0.0 ? discColor : ringColor;
-  if (alpha <= 0.0) {
-    discard;   // outside both: leave the ground as it is
+  if (uGrayBox > 0.5) {
+    // Step 7: disc 1 inside, 0 outside, with a soft one-pixel edge. The disc wins where both overlap.
+    float disc = 1.0 - smoothstep(uDiscRadius - aa, uDiscRadius + aa, d);
+    vec3 discColor = mix(vec3(0.02, 0.012, 0.01), vec3(0.07, 0.045, 0.035), d / max(uDiscRadius, 0.001));
+    float alpha = max(disc, ring * 0.5);   // the ring is drawn half see-through, so it stays faint
+    if (alpha <= 0.0) {
+      discard;   // outside both: leave the ground as it is
+    }
+    outColor = vec4(disc > 0.0 ? discColor : ringColor, alpha);
+    return;
   }
-  outColor = vec4(color, alpha);
+
+  float R = max(uRingRadius, 1.0);
+  if (d > R) {
+    // Outside the pull radius only the faint ring is drawn, as before.
+    if (ring <= 0.0) {
+      discard;
+    }
+    outColor = vec4(ringColor, ring * 0.5);
+    return;
+  }
+
+  float k = 1.0 - d / R;     // 1 at the center, 0 at the pull radius
+  float turn = SPIN * uTime; // how far the arms have turned
+
+  // 1. The lawn twisted into the pit. Reading the texture at a point turned BACK by phi shows the ground
+  //    turned FORWARD (counterclockwise) by phi; reading it farther out shows it squeezed toward the center.
+  //    phi = 2.2 k^3: strongest at the center, 0 at the pull radius, so the lawn meets the ground with no seam.
+  float phi = 2.2 * k * k * k;
+  vec2 source = rotate(vLocal, -phi) * (1.0 + 0.35 * k * k);
+  vec3 color = uHasGround > 0.5
+    ? texture(uGround, (uCenter + source) / uWorld + 0.5).rgb   // world position -> texture coordinate
+    : vec3(0.11, 0.08, 0.06);
+
+  // 2. The dark core: near black at the center, fading out by VORTEX.
+  float dark = 1.0 - smoothstep(0.0, VORTEX, d);
+  color = mix(color, vec3(0.02, 0.01, 0.035), 0.95 * pow(dark, 0.8));
+
+  // 3. Spiral arms (armBrightness in vortex.js), wobbled by noise read at a point that turns with them,
+  //    so the wobble travels with the arms instead of sliding across them.
+  float theta = atan(vLocal.y, vLocal.x);
+  float wobble = perlin(vec3(rotate(vLocal, -turn) / 28.0, 3.7));
+  float arm = 0.5 + 0.5 * cos(ARMS * (theta + TWIST * log(max(d, 0.5)) - turn) + 1.4 * wobble);
+  float armReach = smoothstep(8.0, 25.0, d) * (1.0 - smoothstep(VORTEX * 0.6, R, d));
+  color = mix(color, vec3(0.38, 0.27, 0.62), 0.5 * arm * armReach * (0.35 + 0.65 * dark));
+
+  // 4. The rim glow: a soft violet band around 45 units, brighter after captures.
+  float band = exp(-pow((d - 45.0) / 14.0, 2.0));
+  color += vec3(0.30, 0.18, 0.55) * band * (0.35 + 0.65 * clamp(uGlow, 0.0, 1.0));
+
+  // 5. The faint ring at the pull radius, half see-through as before.
+  color = mix(color, ringColor, ring * 0.5);
+  outColor = vec4(min(color, vec3(1.0)), 1.0);
 }`;
 
 
@@ -344,60 +471,6 @@ void main() {
 // The ground never changes, so it is drawn ("baked") once into a texture, and every frame only draws
 // that texture on one square. Baking uses a framebuffer: a target that draws into a texture instead
 // of onto the screen.
-
-// Our 3D Perlin noise (src/noise.js), the same steps in GLSL. The shuffled 0 to 255 table comes in as a
-// 256 x 1 texture, uPerm (one byte per texel, read back as value / 255). Because the table and the steps
-// are the same, perlin(p) here gives the same value as noise(x, y, z) in JavaScript (a test checks it).
-// Included in other shaders as text, so it has no "#version" line of its own.
-export const perlinGlsl = `
-uniform highp sampler2D uPerm;
-
-// perm[i] in noise.js: the table entry at i, wrapped to 0..255 (the JS table is stored twice instead).
-// texelFetch reads one texel by its whole-number position, with no filtering.
-int perm(int i) {
-  return int(texelFetch(uPerm, ivec2(i & 255, 0), 0).r * 255.0 + 0.5);
-}
-
-// fade(t) = 6t^5 - 15t^4 + 10t^3: flat at both ends, so there are no creases at the cube edges.
-float fadeCurve(float t) {
-  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-}
-
-// Dot product with one of 12 gradient directions, picked by the low 4 bits of the hash (as in noise.js).
-float grad(int hash, float x, float y, float z) {
-  int h = hash & 15;
-  float u = h < 8 ? x : y;
-  float v = h < 4 ? y : ((h == 12 || h == 14) ? x : z);
-  return ((h & 1) == 0 ? u : -u) + ((h & 2) == 0 ? v : -v);
-}
-
-float perlin(vec3 p) {
-  vec3 f = floor(p);
-  // Which unit cube (wrapped to 0..255; & works on negative ints too, as in JavaScript) and where inside it.
-  int X = int(f.x) & 255;
-  int Y = int(f.y) & 255;
-  int Z = int(f.z) & 255;
-  vec3 q = p - f;
-  float u = fadeCurve(q.x);
-  float v = fadeCurve(q.y);
-  float w = fadeCurve(q.z);
-  // Hash the 8 corners of the cube.
-  int A = perm(X) + Y;
-  int AA = perm(A) + Z;
-  int AB = perm(A + 1) + Z;
-  int B = perm(X + 1) + Y;
-  int BA = perm(B) + Z;
-  int BB = perm(B + 1) + Z;
-  // Blend the 8 corner values: along x, then y, then z. mix(a, b, t) is lerp(t, a, b) in noise.js.
-  float value = mix(
-    mix(mix(grad(perm(AA), q.x, q.y, q.z), grad(perm(BA), q.x - 1.0, q.y, q.z), u),
-        mix(grad(perm(AB), q.x, q.y - 1.0, q.z), grad(perm(BB), q.x - 1.0, q.y - 1.0, q.z), u), v),
-    mix(mix(grad(perm(AA + 1), q.x, q.y, q.z - 1.0), grad(perm(BA + 1), q.x - 1.0, q.y, q.z - 1.0), u),
-        mix(grad(perm(AB + 1), q.x, q.y - 1.0, q.z - 1.0), grad(perm(BB + 1), q.x - 1.0, q.y - 1.0, q.z - 1.0), u), v),
-    w);
-  return clamp(value, -1.0, 1.0);
-}
-`;
 
 // Bake, vertex shader: one square that covers the whole texture (corners -1 to 1 are its edges).
 export const groundBakeVertex = `#version 300 es

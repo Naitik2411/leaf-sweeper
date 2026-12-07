@@ -299,6 +299,14 @@ export function createRenderer(canvas) {
   const vHalfSize = gl.getUniformLocation(voidProgram, 'uHalfSize');
   const vDiscRadius = gl.getUniformLocation(voidProgram, 'uDiscRadius');
   const vRingRadius = gl.getUniformLocation(voidProgram, 'uRingRadius');
+  // Step 10d: the swirl's time, glow, and the textures it reads (the baked lawn and the noise table).
+  const vGrayBox = gl.getUniformLocation(voidProgram, 'uGrayBox');
+  const vTime = gl.getUniformLocation(voidProgram, 'uTime');
+  const vGlow = gl.getUniformLocation(voidProgram, 'uGlow');
+  const vGround = gl.getUniformLocation(voidProgram, 'uGround');
+  const vHasGround = gl.getUniformLocation(voidProgram, 'uHasGround');
+  const vWorld = gl.getUniformLocation(voidProgram, 'uWorld');
+  const vPerm = gl.getUniformLocation(voidProgram, 'uPerm');
 
   const voidVao = gl.createVertexArray();
   gl.bindVertexArray(voidVao);
@@ -314,12 +322,21 @@ export function createRenderer(canvas) {
 
   // Show the void at (x, y) with a dark disc of discRadius and a ring at ringRadius (world units),
   // or hide it with null. Any missing or bad number hides it instead of drawing something broken.
+  // Step 10d: also time (game seconds, for the swirl) and glow (0 to 1, after captures); missing or bad
+  // values count as 0, and glow is kept in [0, 1].
   function setVoid(settings) {
     const ok = settings && isNumber(settings.x) && isNumber(settings.y)
       && isNumber(settings.discRadius) && settings.discRadius >= 0
       && isNumber(settings.ringRadius) && settings.ringRadius >= 0;
     voidSettings = ok
-      ? { x: settings.x, y: settings.y, discRadius: settings.discRadius, ringRadius: settings.ringRadius }
+      ? {
+        x: settings.x,
+        y: settings.y,
+        discRadius: settings.discRadius,
+        ringRadius: settings.ringRadius,
+        time: isNumber(settings.time) ? settings.time : 0,
+        glow: isNumber(settings.glow) ? Math.min(1, Math.max(0, settings.glow)) : 0,
+      }
       : null;
   }
 
@@ -336,6 +353,20 @@ export function createRenderer(canvas) {
     gl.uniform1f(vHalfSize, halfSize);
     gl.uniform1f(vDiscRadius, v.discRadius);
     gl.uniform1f(vRingRadius, v.ringRadius);
+    gl.uniform1f(vGrayBox, grayBox ? 1 : 0);
+    gl.uniform1f(vTime, v.time);
+    gl.uniform1f(vGlow, v.glow);
+    gl.uniform2f(vWorld, WORLD_WIDTH, WORLD_HEIGHT);
+    // Texture unit 0: the baked lawn (if there is one); unit 1: the noise table for the wobble.
+    const hasGround = Boolean(groundTexture) && !groundFailed && bakedWidth > 0;
+    gl.uniform1f(vHasGround, hasGround ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, hasGround ? groundTexture : null);
+    gl.uniform1i(vGround, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, permTexture);
+    gl.uniform1i(vPerm, 1);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(voidVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.bindVertexArray(null);
