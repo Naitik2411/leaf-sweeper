@@ -7,13 +7,14 @@
 // Step 9: obstacles (bouncing, sub-steps against tunneling).
 // Step 10a: each leaf's tint (its autumn color), and the tighter collision radius of the leaf shape.
 // Step 9b (built after 10b): a sheltered leaf in a pile feels less wind (windScale, set by crowd.js).
+// Step 9c (bug fix): smaller steps inside the void's pull, so leaves cannot get stuck circling it.
 
 import {
   WORLD_WIDTH, WORLD_HEIGHT, LEAF_RADIUS, MAX_DT, LEAF_START, TINT_SEED_OFFSET,
   MAX_LEAVES, LEAF_SEED, LEAF_SCALE_MIN, LEAF_SCALE_MAX, WIND_MAX_SPEED,
   GUST_MAX_TURN, GUST_EVOLVE, SPIN_RESPONSE, SPIN_FACTOR_MIN, SPIN_FACTOR_MAX,
   VOID_X, VOID_Y, VOID_RADIUS, SUCTION_SWIRL, CAPTURE_TIME, CAPTURE_TURNS,
-  OBSTACLES, OBSTACLE_RESTITUTION, MAX_STEP_DISTANCE,
+  OBSTACLES, OBSTACLE_RESTITUTION, MAX_STEP_DISTANCE, VOID_STEP,
 } from './config.js';
 import { createRandom } from './random.js';
 
@@ -194,8 +195,21 @@ export function stepLeaf(leaf, dt, wind) {
   }
   const speedNow = isNumber(leaf.vx) && isNumber(leaf.vy) ? Math.hypot(leaf.vx, leaf.vy) : 0;
   const fastest = Math.max(speedNow, isNumber(wind.maxTargetSpeed) ? wind.maxTargetSpeed : 0);
-  // At most 8 sub-steps, so even a broken huge speed cannot stall the frame.
-  const steps = Math.min(8, Math.max(1, Math.ceil((fastest * dt) / MAX_STEP_DISTANCE)));
+  const tunnelSteps = Math.ceil((fastest * dt) / MAX_STEP_DISTANCE);
+  // Step 9c (bug fix): inside the void's pull, steps of at most VOID_STEP (1/240 s), so a circling leaf
+  // follows the pull as it swings around instead of settling into a false orbit outside the capture radius.
+  // The small 1e-9 keeps rounding from turning exactly 4 steps into 5.
+  let voidSteps = 1;
+  if (wind.suction > 0 && wind.voidRadius > 0 && isNumber(leaf.x) && isNumber(leaf.y)) {
+    const dx = leaf.x - VOID_X;
+    const dy = leaf.y - VOID_Y;
+    if (dx * dx + dy * dy < wind.voidRadius * wind.voidRadius) {
+      voidSteps = Math.ceil(dt / VOID_STEP - 1e-9);
+    }
+  }
+  // At most 8 sub-steps, so even a broken huge speed cannot stall the frame. (dt is at most 1/30 s, so the
+  // void never needs more than 8.)
+  const steps = Math.min(8, Math.max(1, tunnelSteps, voidSteps));
   const sub = dt / steps;
   for (let i = 0; i < steps; i++) {
     stepLeafOnce(leaf, sub, wind);

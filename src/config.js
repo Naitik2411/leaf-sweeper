@@ -112,6 +112,11 @@ export const OBSTACLE_RESTITUTION = 0.5;
 // so no leaf can ever jump past an obstacle's middle in one step. At default settings the fastest
 // leaf moves about 38.7 units per frame, so sub-steps never happen there.
 export const MAX_STEP_DISTANCE = 40;
+// Step 9c (bug fix, Dec 7): inside the void's pull radius, a leaf moves in steps of at most this long.
+// Each step holds the pull fixed; near the center the pull swings around quickly as a leaf circles, and
+// frame-sized steps (1/60 or 1/30 s) made a false stable orbit just outside the capture radius, so leaves
+// could circle there forever once the wind stopped. With 1/240 s steps they spiral in and are caught.
+export const VOID_STEP = 1 / 240;
 
 // Step 10b: the ground texture. A fixed seed for its noise, so the ground is the same every round.
 export const GROUND_SEED = 20261120;
