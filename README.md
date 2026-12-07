@@ -34,6 +34,7 @@ node tests/lighting.test.js
 node tests/vortex.test.js
 node tests/voidsteps.test.js
 node tests/windfield.test.js
+node tests/bench.test.js
 node tests/play.test.js
 ```
 
@@ -53,11 +54,15 @@ Hold the mouse button (or a finger) on the field: the wind blows from that spot 
 - `G`: switch to the gray-box look (plain orange rectangles on a flat ground, as before step 10) and back, to compare.
 - `L`: switch lighting and soft shadows off and back on, to compare.
 - `V`: show or hide the wind arrows (the wind plus the void's pull, every 100 units).
-- `T`: show or hide the developer panel: the live wind and the Tuning folder (friction, top speed, gusts, spin, suction, void radius, Gale distance, turn rate, build time).
+- `T`: show or hide the developer panel: the live wind and the Tuning folder (friction, top speed, gusts, gust size, spin, suction, void radius, Gale distance, turn rate, build time, pile cap, spread speed, shelter, sun direction, sun height, shadow, shadow blur, streaks, streak count).
 - `P`: pause and unpause the simulation.
 - `F`: hide and show the FPS counter.
 
 In the browser console, `leafDebug.spawn(5000)` replaces the leaves with 5000 new ones (up to 10,000), `leafDebug.reset()` goes back to the normal 1000, `leafDebug.count()` gives the number of leaves, and `leafDebug.getLeaf(0)` shows one leaf's values. `leafDebug.wind` holds the live wind settings, `leafDebug.aim(-800, 450)` and `leafDebug.release()` hold and let go of the "mouse" at a world point, and `leafDebug.gusts` the gust time and drift. `leafDebug.game` shows the score, `leafDebug.leaveOnly(3)` keeps 3 leaves next to the void to test the win, and `leafDebug.advance(4)` runs 4 s of the game at once.
+
+**Benchmark:** with the tab visible, type `leafDebug.bench()` in the console. It plays a scripted scene for 10 s at each of 1000, 2000 and 5000 leaves, with lighting on and off (about 70 s in all), then prints a table: FPS (usual and the slowest 5% of frames), CPU milliseconds per frame for the update and for sending the draw commands, and, if the browser supports GPU timers, GPU milliseconds per drawing pass. `leafDebug.bench({ seconds: 3 })` is quicker.
+
+If the browser takes the GPU away (a lost WebGL context, for example after a driver update), the game pauses with a "Graphics were reset" card and reloads itself when the graphics are back.
 
 ## Structure
 
@@ -75,6 +80,8 @@ src/crowd.js      pile rules: leaves per square, spreading, shelter (no WebGL)
 src/lighting.js   the sun, shadow offsets, leaf height, blur weights (no WebGL)
 src/vortex.js     the void's spiral arms and capture glow (no WebGL)
 src/windfield.js  the wind visualizer: arrow grid and wind streaks (no WebGL)
+src/bench.js      benchmark math: percentiles, FPS, the results table (no WebGL)
+src/contextloss.js  what to do when the browser takes the GPU away
 src/random.js     seeded random numbers (no WebGL)
 src/fps.js        FPS counter (no WebGL)
 src/renderer.js   WebGL setup, the ground baked into a texture, soft shadows (offscreen buffer and blur), instanced leaves, the void, instanced obstacles and debug rings
@@ -106,4 +113,5 @@ libs/             third-party libraries: Tweakpane 4.0.5 (MIT license)
 - [x] Step 10c: lighting (folded leaves, domed rocks, lit bark) and soft shadows that show how high things are
 - [x] Step 10d: the void as a turning violet vortex that twists the lawn into it and glows when it swallows leaves
 - [x] Step 10e: wind visualizer: faint wind streaks while the wind blows, and wind arrows on V
-- [ ] Step 11: performance check, cleanup, final report, demo
+- [x] Step 11: performance check and cleanup (benchmark with GPU timing, lost-context handling, phone height fix)
+- [ ] Step 12: final report and demo

@@ -1,3 +1,8 @@
+// All WebGL drawing (steps 1 to 11): it sets up the shader programs and buffers once, and each frame draws,
+// in order: the ground (baked once into a texture), the void, the soft shadows, the leaves (one instanced
+// call), the obstacles, the wind streaks and arrows, and the debug rings. Pure helpers (packLeaves,
+// createProgram, createNoiseTexture) are exported for the tests.
+
 import {
   leafVertex, leafFragment, voidVertex, voidFragment, circleVertex, circleFragment,
   groundBakeVertex, groundBakeFragment, groundVertex, groundFragment,
@@ -412,7 +417,7 @@ export function createRenderer(canvas) {
   gl.vertexAttribDivisor(cCircle, 1);
 
   // VAO 2: debug rings for the leaves, read straight from the leaf buffer (no copy):
-  // the first 4 of each leaf's 5 floats are (x, y, angle, scale); the shader uses x, y and scale.
+  // the first 4 of each leaf's 7 floats are (x, y, angle, scale); the shader uses x, y and scale.
   const leafRingVao = gl.createVertexArray();
   gl.bindVertexArray(leafRingVao);
   gl.bindBuffer(gl.ARRAY_BUFFER, squareBuffer);
@@ -830,7 +835,85 @@ export function createRenderer(canvas) {
     gl.viewport(0, 0, canvas.width, canvas.height);
   }
 
+  // ---------- GPU timing (step 11, for the benchmark) ----------
+  // The CPU only hands the GPU a list of work; how long the GPU takes to draw it is invisible from
+  // JavaScript. The EXT_disjoint_timer_query_webgl2 extension asks the GPU itself: a "query" wrapped around
+  // a pass records how long the GPU spent on it. The answer arrives a few frames later, so finished
+  // queries are collected at the start of each frame. If the GPU was interrupted meanwhile ("disjoint",
+  // for example by power saving), those results are thrown away. Browsers without the extension report
+  // { supported: false } and nothing else changes.
+  const timerExt = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+  let gpuTiming = false;
+  let frameId = 0;
+  const queryPool = [];        // finished queries, reused instead of making new ones every frame
+  const pending = [];          // { name, frame, query } waiting for the GPU's answer
+  let gpuTotals = {};          // pass name -> { ms: total time, frames: how many frames it ran in, last }
+  let gpuTimingRequested = false;   // asked for (true even if this browser cannot time the GPU)
+
+  // GPU timing on or off. It only really runs if the browser has the extension.
+  function setGpuTiming(on) {
+    gpuTimingRequested = Boolean(on);
+    gpuTiming = gpuTimingRequested && Boolean(timerExt);
+  }
+
+  // Run fn, timing it on the GPU under `name` if timing is on. Returns what fn returns.
+  function timed(name, fn) {
+    if (!gpuTiming) {
+      return fn();
+    }
+    const query = queryPool.pop() || gl.createQuery();
+    gl.beginQuery(timerExt.TIME_ELAPSED_EXT, query);
+    try {
+      return fn();
+    } finally {
+      // Always close the query, even if the pass threw: an open query would block every later one.
+      gl.endQuery(timerExt.TIME_ELAPSED_EXT);
+      pending.push({ name, frame: frameId, query });
+    }
+  }
+
+  // Collect the answers that have arrived (oldest first: they finish in order).
+  function collectGpuTimes() {
+    if (!timerExt || pending.length === 0) {
+      return;
+    }
+    const disjoint = gl.getParameter(timerExt.GPU_DISJOINT_EXT);
+    while (pending.length > 0 && gl.getQueryParameter(pending[0].query, gl.QUERY_RESULT_AVAILABLE)) {
+      const { name, frame, query } = pending.shift();
+      if (!disjoint) {
+        const ms = gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6;   // nanoseconds -> milliseconds
+        const t = gpuTotals[name] || (gpuTotals[name] = { ms: 0, frames: 0, last: -1 });
+        t.ms += ms;
+        if (t.last !== frame) { t.frames++; t.last = frame; }
+      }
+      queryPool.push(query);
+    }
+    if (disjoint) {   // everything still waiting overlapped the interruption too
+      for (const p of pending.splice(0)) queryPool.push(p.query);
+    }
+    while (pending.length > 300) queryPool.push(pending.shift().query);   // never let it grow without end
+  }
+
+  // The average GPU milliseconds per frame for each pass since the last reset.
+  // gpuTimes(true) also starts over (the benchmark calls it after its warm-up).
+  function gpuTimes(reset = false) {
+    const passes = {};
+    if (gpuTimingRequested && timerExt) {
+      for (const [name, t] of Object.entries(gpuTotals)) {
+        if (t.frames > 0) passes[name] = t.ms / t.frames;
+      }
+    }
+    if (reset) gpuTotals = {};
+    return { on: gpuTimingRequested, supported: Boolean(timerExt), passes };
+  }
+
   function render() {
+    // Step 11: if the browser has taken the GPU away (see contextloss.js), there is nothing to draw with.
+    if (gl.isContextLost()) {
+      return;
+    }
+    frameId++;
+    collectGpuTimes();
     resize();
     const rect = worldRect(WORLD_WIDTH, WORLD_HEIGHT, canvas.width, canvas.height);
     const hasWorld = rect.width >= 1 && rect.height >= 1;
@@ -848,7 +931,8 @@ export function createRenderer(canvas) {
 
     // Step 10c: shadows are drawn offscreen first (only if something casts one), like the ground bake.
     const shadowProj = projection(WORLD_WIDTH, WORLD_HEIGHT, canvas.width, canvas.height);
-    const shadows = hasWorld && lit() && (leafCount > 0 || obstacleCount > 0) && buildShadows(shadowProj);
+    const shadows = hasWorld && lit() && (leafCount > 0 || obstacleCount > 0)
+      && timed('shadows', () => buildShadows(shadowProj));
 
     // Paint the whole canvas with the bar color first.
     gl.disable(gl.SCISSOR_TEST);
@@ -863,12 +947,14 @@ export function createRenderer(canvas) {
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(Math.round(rect.x), Math.round(rect.y), Math.round(rect.width), Math.round(rect.height));
     const proj = projection(WORLD_WIDTH, WORLD_HEIGHT, canvas.width, canvas.height);
-    if (texturedGround) {
-      drawGround(proj);                        // step 10b: the baked lawn
-    } else {
-      gl.clearColor(0.11, 0.08, 0.06, 1.0);    // gray-box look (G): flat dark brown ground
-      gl.clear(gl.COLOR_BUFFER_BIT);
-    }
+    timed('ground', () => {
+      if (texturedGround) {
+        drawGround(proj);                        // step 10b: the baked lawn
+      } else {
+        gl.clearColor(0.11, 0.08, 0.06, 1.0);    // gray-box look (G): flat dark brown ground
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+    });
 
     // Blending, so fading leaves (and the void's soft edges) mix with what is already drawn:
     //   color = source * sourceAlpha + destination * (1 - sourceAlpha)
@@ -878,21 +964,21 @@ export function createRenderer(canvas) {
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
 
     // The void first, so the leaves are drawn on top of it.
-    drawVoid(proj);
+    timed('void', () => drawVoid(proj));
 
     // Then the shadows over the ground and the void, under the leaves and obstacles (step 10c).
     if (shadows) {
-      drawShadowComposite();
+      timed('shadows', () => drawShadowComposite());
     }
 
     if (leafCount > 0) {
-      drawLeaves(proj);
+      timed('leaves', () => drawLeaves(proj));
     }
     // Obstacles over the leaves (a leaf brushing a rock looks tucked under it), then the wind streaks and
     // arrows (step 10e), then the debug rings over everything.
-    drawCircles(proj);
-    drawWindView(proj);
-    drawDebugRings(proj);
+    timed('obstacles', () => drawCircles(proj));
+    timed('wind', () => drawWindView(proj));
+    timed('debug', () => drawDebugRings(proj));
   }
 
   function drawLeaves(proj) {
@@ -913,7 +999,7 @@ export function createRenderer(canvas) {
 
   return {
     gl, render, setLeaves, setVoid, setObstacles, setDebug, setGrayBox, setLighting, setLight,
-    setArrows, setStreaks,
+    setArrows, setStreaks, setGpuTiming, gpuTimes,
     groundBakes: () => bakes,                // how many times the ground was baked (for tests)
     shadowBuilds: () => shadowBuildCount,    // how many times the shadow buffer was made (for tests)
   };

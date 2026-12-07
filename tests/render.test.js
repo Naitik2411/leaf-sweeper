@@ -1,13 +1,14 @@
-// Rendering tests (steps 2 to 10e). These need a real browser with WebGL2, so they only run from tests/index.html.
+// Rendering tests (steps 2 to 11). These need a real browser with WebGL2, so they only run from tests/index.html.
 // Each test draws into a hidden-size canvas, then reads pixels back and checks their color.
 // Steps 2 to 9 test the gray-box look (orange rectangles), which the G key still shows, so they use
 // createGrayRenderer. The step 10a tests check the new leaf shape and colors (with lighting off, the L key,
-// so shadows do not change the pixels they compare), the 10b tests the ground, the 10c tests lighting and shadows, the 10d tests the void swirl, the 10e tests the wind visualizer.
+// so shadows do not change the pixels they compare), the 10b tests the ground, the 10c tests lighting and shadows, the 10d tests the void swirl, the 10e tests the wind visualizer, the 11 tests context loss and GPU timing.
 
 import { test, assert } from './harness.js';
 import { createRenderer, createProgram, createNoiseTexture } from '../src/renderer.js';
 import { perlinGlsl } from '../src/shaders.js';
 import { createNoise, noiseTable } from '../src/noise.js';
+import { watchContextLoss } from '../src/contextloss.js';
 import { projection, transformPoint } from '../src/math.js';
 import { WORLD_WIDTH, WORLD_HEIGHT, MAX_LEAVES, LEAF_WIDTH, LEAF_HEIGHT, GROUND_SEED, WIND_MAX_SPEED } from '../src/config.js';
 import { buildLeafMesh, FLOATS_PER_VERTEX } from '../src/leafmesh.js';
@@ -1310,5 +1311,65 @@ test('render 10e: no WebGL errors with arrows, streaks, leaves, lighting, the vo
     renderer.setStreaks(bad);
     renderer.render();
   }
+  assert(renderer.gl.getError() === renderer.gl.NO_ERROR, 'gl.getError() reported a problem');
+});
+
+// ---------- Step 11: lost WebGL context, and GPU timing ----------
+
+test('render 11: a lost WebGL context: watchContextLoss calls onLost and keeps the context restorable', () => {
+  const canvas = makeCanvas(400, 225);
+  let lost = 0;
+  let restored = 0;
+  watchContextLoss(canvas, { onLost: () => { lost++; }, onRestored: () => { restored++; } });
+  const event = new Event('webglcontextlost', { cancelable: true });
+  canvas.dispatchEvent(event);
+  assert(lost === 1, `onLost called ${lost} times`);
+  // preventDefault tells the browser we want the context back when it can give it.
+  assert(event.defaultPrevented, 'preventDefault was not called');
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  assert(restored === 1, `onRestored called ${restored} times`);
+});
+
+test('render 11: drawing after the context is really lost does not throw', () => {
+  const canvas = makeCanvas(400, 225);
+  const renderer = createRenderer(canvas);
+  renderer.setLeaves(spawnLeaves(50, 1));
+  renderer.setVoid({ ...VOID, time: 1, glow: 0.2 });
+  renderer.render();
+  const lose = renderer.gl.getExtension('WEBGL_lose_context');
+  assert(lose, 'this browser cannot simulate a lost context');
+  lose.loseContext();
+  assert(renderer.gl.isContextLost(), 'context not lost');
+  let threw = null;
+  try {
+    renderer.render();
+    renderer.setLeaves(spawnLeaves(50, 2));
+    renderer.render();
+  } catch (err) {
+    threw = err;
+  }
+  assert(threw === null, `render threw: ${threw && threw.message}`);
+});
+
+test('render 11: GPU timing: off by default; when on, it reports per-pass times or says it is not supported', () => {
+  const canvas = makeCanvas(400, 225);
+  const renderer = createRenderer(canvas);
+  renderer.setLeaves(spawnLeaves(100, 3));
+  renderer.render();
+  const off = renderer.gpuTimes();
+  assert(off.on === false, 'timing on by default');
+  renderer.setGpuTiming(true);
+  for (let i = 0; i < 5; i++) renderer.render();
+  const on = renderer.gpuTimes();
+  assert(on.on === true && typeof on.supported === 'boolean', JSON.stringify(on));
+  if (on.supported) {
+    for (const [name, ms] of Object.entries(on.passes)) {
+      assert(Number.isFinite(ms) && ms >= 0, `pass ${name}: ${ms}`);
+    }
+  } else {
+    assert(Object.keys(on.passes).length === 0, 'unsupported but reported passes');
+  }
+  renderer.setGpuTiming(false);
+  renderer.render();
   assert(renderer.gl.getError() === renderer.gl.NO_ERROR, 'gl.getError() reported a problem');
 });

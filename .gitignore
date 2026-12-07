@@ -5,5 +5,8 @@ node_modules/
 # AI process log: kept in the project folder, not published to GitHub
 AI-LOG.md
 
+# Course reports (they hold names and student IDs): kept locally, never pushed
+*.docx
+
 .claude
 

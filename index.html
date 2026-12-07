@@ -35,6 +35,14 @@
     </svg>
     <div id="compass-label">Calm</div>
   </div>
+  <!-- Shown if the browser takes the GPU away (a lost WebGL context, step 11) -->
+  <div id="lost" hidden>
+    <div class="card">
+      <h2>Graphics were reset</h2>
+      <p>The browser restarted the graphics. The game reloads on its own when they are back.</p>
+      <div class="buttons"><button id="lost-reload" type="button">Reload now</button></div>
+    </div>
+  </div>
   <!-- Win card, shown when every leaf is cleared -->
   <div id="win" hidden>
     <div class="card">

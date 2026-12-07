@@ -1,3 +1,7 @@
+// Start-up and the game loop (steps 0 to 11): builds the renderer, the leaves and the controls, runs
+// update (wind, physics, pile rules, void, streaks, score) and render each frame, handles the keys and
+// pointer, and puts a debug handle on window.leafDebug (including the benchmark, leafDebug.bench()).
+
 import { createRenderer } from './renderer.js';
 import {
   stepLeaf, spawnLeaves, createWind, createGusts, advanceGusts, removeFinished, windName,
@@ -8,6 +12,8 @@ import { createNoise } from './noise.js';
 import { createCrowd, countCells, shelterLeaves, spreadLeaves } from './crowd.js';
 import { updateGlow } from './vortex.js';
 import { sampleWindField, createStreaks, stepStreaks, packStreaks, ARROW_FLOATS, STREAK_FLOATS } from './windfield.js';
+import { fpsStats, average, formatTable } from './bench.js';
+import { watchContextLoss } from './contextloss.js';
 import { createLoop } from './loop.js';
 import { createFpsCounter } from './fps.js';
 import { createControls } from './ui.js';
@@ -34,6 +40,8 @@ const againButton = document.querySelector('#again');
 const moreButton = document.querySelector('#more');
 const compassArrow = document.querySelector('#compass-arrow');
 const compassLabel = document.querySelector('#compass-label');
+const lostCard = document.querySelector('#lost');
+const lostReload = document.querySelector('#lost-reload');
 
 // Show a problem on the page as well as in the console.
 function showError(err) {
@@ -56,6 +64,8 @@ try {
   let streaks = createStreaks(STREAK_COUNT, STREAK_SEED);
   const streakOut = new Float32Array(5000 * STREAK_FLOATS);   // reused every frame
   const arrowOut = new Float32Array(1024 * ARROW_FLOATS);
+  let benchFrames = null;             // step 11: while leafDebug.bench() runs, one record per frame
+  let benchStart = 0;                 // when the benchmark's scripted wind started (ms)
   let leaves = spawnLeaves(LEAF_COUNT, LEAF_SEED);   // 1000 still leaves, same layout every load
   let game = createGame(leaves.length);              // counter, timer, win
   let round = 0;          // each reset uses a new seed, so each round has a new layout
@@ -264,6 +274,12 @@ try {
   const callbacks = {
     update(dt) {
       const t0 = performance.now();
+      // Step 11, benchmark: the "mouse" circles the void 400 to 700 units out, so the wind keeps turning
+      // between Wind and Gale and the leaves keep moving, piling, and falling in.
+      if (benchFrames) {
+        const a = ((performance.now() - benchStart) / 1000) * 0.6;
+        setPointer(control, { holding: true, x: 700 * Math.cos(a), y: 400 * Math.sin(a) });
+      }
       // The control moves the real wind toward what the pointer asks for (limited turn, smooth build).
       stepWindControl(control, dt, settings);
       settings.bearing = control.bearing;
@@ -307,6 +323,9 @@ try {
         strength: settings.shadowStrength, blur: settings.shadowBlur });   // cheap: the Tuning sliders can change them
       renderer.render();
       const t1 = performance.now();
+      if (benchFrames) {
+        benchFrames.push({ start: t0, update: updateMs, draw: t1 - t0 });
+      }
       const stats = fps.frame(t1, updateMs + (t1 - t0));
       updateMs = 0;   // when paused, update does not run, so it adds no time
       if (stats !== shownStats) {
@@ -352,6 +371,100 @@ try {
 
   loop.start();
 
+  // Step 11: if the browser takes the GPU away, stop and say so; reload when it gives it back.
+  watchContextLoss(canvas, {
+    onLost() {
+      loop.stop();
+      lostCard.hidden = false;
+    },
+    onRestored() {
+      window.location.reload();
+    },
+  });
+  lostReload.addEventListener('click', () => window.location.reload());
+
+  // ---------- Benchmark (step 11) ----------
+  // leafDebug.bench() plays a scripted scene for `seconds` (after a 1 s warm-up) at each setting, then
+  // prints a table: FPS (usual and slowest 5% of frames), CPU time per frame for the update and for
+  // sending the draw commands, and, where the browser can measure it, GPU time per drawing pass.
+  // It needs real screen frames, so keep the tab visible while it runs. Everything is put back after.
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const BENCH_CASES = [
+    { leaves: 1000, lighting: true }, { leaves: 1000, lighting: false },
+    { leaves: 2000, lighting: true }, { leaves: 2000, lighting: false },
+    { leaves: 5000, lighting: true }, { leaves: 5000, lighting: false },
+  ];
+  const PASSES = ['ground', 'shadows', 'void', 'leaves', 'obstacles', 'wind'];
+  async function bench({ seconds = 10, cases = BENCH_CASES } = {}) {
+    const runFor = Math.max(1, Math.min(60, Number(seconds) || 10));
+    const saved = { lighting: lightingView, paused: loop.isPaused(), streaks: settings.streaks, arrows: arrowsView };
+    if (document.hidden) {
+      console.warn('The tab is hidden: the browser sends no screen frames, so the benchmark cannot measure.');
+    }
+    if (saved.paused) {
+      loop.setPaused(false);
+      pausedLabel.hidden = true;
+    }
+    settings.streaks = true;
+    arrowsView = false;
+    renderer.setGpuTiming(true);
+    const rows = [];
+    try {
+      for (const c of cases) {
+        console.log(`bench: ${c.leaves} leaves, lighting ${c.lighting ? 'on' : 'off'} ...`);
+        window.leafDebug.spawn(c.leaves, LEAF_SEED);
+        renderer.setLighting(c.lighting);
+        benchStart = performance.now();
+        benchFrames = [];
+        await wait(1000);              // warm-up: the first frames include setup work
+        benchFrames = [];
+        renderer.gpuTimes(true);       // start the GPU averages over
+        await wait(runFor * 1000);
+        const frames = benchFrames;
+        benchFrames = null;
+        const gaps = frames.slice(1).map((f, i) => f.start - frames[i].start);   // time between frames
+        const speed = fpsStats(gaps);
+        const gpu = renderer.gpuTimes();
+        const row = {
+          leaves: c.leaves,
+          lighting: c.lighting ? 'on' : 'off',
+          fps: speed.fps,
+          low: speed.low,
+          update: average(frames.map((f) => f.update)),
+          draw: average(frames.map((f) => f.draw)),
+          gpu: Object.keys(gpu.passes).length ? Object.values(gpu.passes).reduce((a, b) => a + b, 0) : null,
+        };
+        // GPU pass columns get their own keys, so the 'leaves' pass cannot overwrite the leaf count.
+        for (const pass of PASSES) row[`gpu_${pass}`] = gpu.passes[pass] ?? null;
+        rows.push(row);
+      }
+    } finally {
+      benchFrames = null;
+      release();
+      renderer.setGpuTiming(false);
+      lightingView = saved.lighting;
+      renderer.setLighting(saved.lighting);
+      settings.streaks = saved.streaks;
+      arrowsView = saved.arrows;
+      window.leafDebug.reset();
+      if (saved.paused) {
+        loop.setPaused(true);
+        pausedLabel.hidden = false;
+      }
+    }
+    const gpuInfo = renderer.gpuTimes();
+    const table = formatTable(rows, [
+      { key: 'leaves', title: 'leaves' }, { key: 'lighting', title: 'light' },
+      { key: 'fps', title: 'FPS', digits: 1 }, { key: 'low', title: 'low 5%', digits: 1 },
+      { key: 'update', title: 'update ms', digits: 2 }, { key: 'draw', title: 'draw ms', digits: 2 },
+      { key: 'gpu', title: 'GPU ms', digits: 2 },
+      ...PASSES.map((p) => ({ key: `gpu_${p}`, title: p, digits: 2 })),
+    ]);
+    const note = gpuInfo.supported ? '' : '\n(This browser cannot time the GPU: GPU columns show "-".)';
+    console.log(`Leaf Sweeper benchmark, ${runFor} s per setting, canvas ${canvas.width} x ${canvas.height} px\n${table}${note}`);
+    return table;
+  }
+
   // Debug handle for the browser console. For example:
   //   leafDebug.spawn(5000)        replace the leaves with 5000 new ones (stress test)
   //   leafDebug.spawn(5000, 7)     the same, with another random layout
@@ -365,6 +478,8 @@ try {
   //   leafDebug.leaveOnly(5)       keep 5 leaves, placed near the void (to test the win quickly)
   //   leafDebug.advance(4)         run 4 s of the game right now in 1/60 s steps, without waiting for
   //                                screen frames (for testing when the browser is throttled)
+  //   leafDebug.bench()            step 11: measure FPS, CPU and GPU time at 1000, 2000, 5000 leaves,
+  //                                lighting on and off (about 70 s); leafDebug.bench({ seconds: 3 }) is quicker
   window.leafDebug = {
     spawn(count, seed = LEAF_SEED) {
       leaves = spawnLeaves(count, seed);
@@ -404,6 +519,7 @@ try {
       game.cleared = game.total - keep;   // count the dropped leaves as cleared
       return keep;
     },
+    bench,
     advance(seconds) {
       const steps = Math.max(0, Math.min(Math.round((Number(seconds) || 0) * 60), 60 * 600));   // at most 10 min
       for (let i = 0; i < steps; i++) {

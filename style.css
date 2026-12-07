@@ -9,7 +9,8 @@ html, body {
 #game {
   display: block;
   width: 100vw;
-  height: 100vh;
+  height: 100vh;         /* fallback for browsers without "dvh" */
+  height: 100dvh;        /* step 11: the visible height, so a phone's address bar does not cut off the bottom */
   cursor: crosshair;     /* hold the mouse button on the field to blow (step 8) */
   touch-action: none;    /* on phones, a finger on the field blows instead of scrolling or zooming */
 }
@@ -97,8 +98,10 @@ html, body {
   background: #d9661a;   /* leaf orange */
 }
 
-/* Win card: covers the screen with a dark veil and centers the card. */
-#win {
+/* Win card: covers the screen with a dark veil and centers the card. The "graphics were reset" card
+   (step 11, a lost WebGL context) looks the same and sits above it. */
+#win,
+#lost {
   position: absolute;
   inset: 0;
   display: flex;
@@ -108,12 +111,18 @@ html, body {
   z-index: 2;
 }
 
+#lost {
+  z-index: 3;
+}
+
 /* "display: flex" above would override the hidden attribute, so hidden must be restated. */
-#win[hidden] {
+#win[hidden],
+#lost[hidden] {
   display: none;
 }
 
-#win .card {
+#win .card,
+#lost .card {
   padding: 24px 32px;
   background: #2a1f18;
   color: #f0e6da;
@@ -123,19 +132,22 @@ html, body {
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
 }
 
-#win h2 {
+#win h2,
+#lost h2 {
   margin: 0 0 8px;
   font-size: 26px;
 }
 
-#win .buttons {
+#win .buttons,
+#lost .buttons {
   display: flex;
   gap: 12px;
   justify-content: center;
   margin-top: 16px;
 }
 
-#win button {
+#win button,
+#lost button {
   padding: 8px 16px;
   font: inherit;
   color: #1b1410;
@@ -145,7 +157,8 @@ html, body {
   cursor: pointer;
 }
 
-#win button:hover {
+#win button:hover,
+#lost button:hover {
   background: #f2b878;
 }
 
