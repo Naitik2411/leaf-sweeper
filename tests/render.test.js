@@ -1,8 +1,8 @@
-// Rendering tests (steps 2 to 10d). These need a real browser with WebGL2, so they only run from tests/index.html.
+// Rendering tests (steps 2 to 10e). These need a real browser with WebGL2, so they only run from tests/index.html.
 // Each test draws into a hidden-size canvas, then reads pixels back and checks their color.
 // Steps 2 to 9 test the gray-box look (orange rectangles), which the G key still shows, so they use
 // createGrayRenderer. The step 10a tests check the new leaf shape and colors (with lighting off, the L key,
-// so shadows do not change the pixels they compare), the 10b tests the ground, the 10c tests lighting and shadows, the 10d tests the void swirl.
+// so shadows do not change the pixels they compare), the 10b tests the ground, the 10c tests lighting and shadows, the 10d tests the void swirl, the 10e tests the wind visualizer.
 
 import { test, assert } from './harness.js';
 import { createRenderer, createProgram, createNoiseTexture } from '../src/renderer.js';
@@ -1202,6 +1202,113 @@ test('render 10d: broken time or glow values do not break the frame', () => {
     renderer.render();
     const c = pixelAtWorld(renderer, canvas, 0, 0);
     assert(c.every(Number.isFinite) && brightness(c) < brightness(GROUND), `extra ${JSON.stringify(extra)}: center (${c})`);
+  }
+  assert(renderer.gl.getError() === renderer.gl.NO_ERROR, 'gl.getError() reported a problem');
+});
+
+// ---------- Step 10e: the wind visualizer (arrows on V, streaks while blowing) ----------
+
+// Draw only the ground plus the given arrows and streaks, on a 1600 x 900 canvas.
+//   arrows   null, or [[x, y, angle, length], ...]
+//   streaks  null, or [[x, y, angle, length, opacity], ...]
+function drawWindView({ arrows = null, streaks = null, grayBox = false } = {}) {
+  const canvas = makeCanvas(1600, 900);
+  const renderer = createRenderer(canvas);
+  renderer.setGrayBox(grayBox);
+  renderer.setLeaves([]);
+  renderer.setArrows(arrows ? { data: new Float32Array(arrows.flat()), count: arrows.length } : null);
+  renderer.setStreaks(streaks ? { data: new Float32Array(streaks.flat()), count: streaks.length } : null);
+  renderer.render();
+  return { canvas, renderer, at: readAll(renderer, canvas) };
+}
+
+test('render 10e: an arrow is drawn, with its wide head at the wind end and a thin shaft', () => {
+  const base = drawWindView().at;
+  const { at } = drawWindView({ arrows: [[0, 0, 0, 40]] });   // pointing right, 40 long
+  const lift = (x, y) => brightness(at(x, y)) - brightness(base(x, y));
+  assert(lift(15, 0) > 40, `shaft not drawn (${lift(15, 0)})`);
+  // The head runs from 8 units before the tip (x = 32) to the tip (x = 40); at x = 33 it is 7.9 units wide.
+  assert(lift(33, 3) > 40, `head not drawn (${lift(33, 3)})`);
+  assert(Math.abs(lift(6, 3)) <= 4, `the tail end is as wide as the head (${lift(6, 3)})`);
+  assert(Math.abs(lift(-6, 0)) <= 4, `drawn behind its start (${lift(-6, 0)})`);
+});
+
+test('render 10e: a longer arrow reaches farther', () => {
+  const base = drawWindView().at;
+  const short = drawWindView({ arrows: [[0, 0, 0, 20]] }).at;
+  const long = drawWindView({ arrows: [[0, 0, 0, 40]] }).at;
+  assert(brightness(long(30, 0)) > brightness(base(30, 0)) + 40, 'the long arrow does not reach x = 30');
+  assertColor(short(30, 0), base(30, 0), 'the short arrow reaches x = 30');
+});
+
+test('render 10e: arrows follow their angle (pointing up)', () => {
+  const base = drawWindView().at;
+  const { at } = drawWindView({ arrows: [[0, 0, Math.PI / 2, 40]] });
+  assert(brightness(at(0, 15)) > brightness(base(0, 15)) + 40, 'not drawn upward');
+  assertColor(at(15, 0), base(15, 0), 'still drawn to the right');
+});
+
+test('render 10e: with the arrows off (null) nothing is drawn', () => {
+  const base = drawWindView().at;
+  const { at } = drawWindView({ arrows: null });
+  assertColor(at(15, 0), base(15, 0), 'arrow pixel');
+});
+
+test('render 10e: a streak is a faint light line along its angle; opacity 0 hides it', () => {
+  const base = drawWindView().at;
+  const shown = drawWindView({ streaks: [[0, 0, Math.PI / 2, 30, 1]] }).at;   // vertical, 30 long
+  const hidden = drawWindView({ streaks: [[0, 0, Math.PI / 2, 30, 0]] }).at;
+  const lift = brightness(shown(0, 0)) - brightness(base(0, 0));
+  assert(lift > 15, `streak center only ${lift} brighter`);
+  assert(brightness(shown(0, 8)) > brightness(base(0, 8)) + 8, 'not drawn along its angle');
+  assertColor(shown(10, 0), base(10, 0), 'drawn across its angle');
+  assertColor(hidden(0, 0), base(0, 0), 'opacity 0 still drawn');
+});
+
+test('render 10e: a streak is fainter than an arrow (it is polish, the arrows are information)', () => {
+  const base = drawWindView().at;
+  const streak = drawWindView({ streaks: [[0, 0, 0, 30, 1]] }).at;
+  const arrow = drawWindView({ arrows: [[0, 0, -Math.PI / 2, 30]] }).at;   // shaft through (0, -5)
+  const s = brightness(streak(0, 0)) - brightness(base(0, 0));
+  const a = brightness(arrow(0, -10)) - brightness(base(0, -10));
+  assert(s < a, `streak ${s} brighter than arrow ${a}`);
+});
+
+test('render 10e: G (gray-box look) hides the arrows and the streaks', () => {
+  const gray = drawWindView({ grayBox: true, arrows: [[0, 0, 0, 40]], streaks: [[0, 50, 0, 30, 1]] }).at;
+  assertColor(gray(15, 0), GROUND, 'arrow');
+  assertColor(gray(0, 50), GROUND, 'streak');
+});
+
+test('render 10e: all arrows are one instanced draw call, all streaks another', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  renderer.setLeaves([]);
+  renderer.render();
+  const counts = countDraws(renderer.gl);
+  const arrows = [];
+  for (let i = 0; i < 144; i++) arrows.push([-750 + (i % 16) * 100, -400 + Math.floor(i / 16) * 100, i, 30]);
+  const streaks = [];
+  for (let i = 0; i < 300; i++) streaks.push([(i * 37) % 1500 - 750, (i * 53) % 800 - 400, i, 25, 0.8]);
+  renderer.setArrows({ data: new Float32Array(arrows.flat()), count: 144 });
+  renderer.setStreaks({ data: new Float32Array(streaks.flat()), count: 300 });
+  renderer.render();
+  assert(counts.instanced === 2, `${counts.instanced} instanced calls (should be 2: streaks, arrows)`);
+});
+
+test('render 10e: no WebGL errors with arrows, streaks, leaves, lighting, the void, and broken input', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  renderer.setVoid({ ...VOID, time: 1, glow: 0.5 });
+  renderer.setObstacles(TEST_OBSTACLES);
+  renderer.setLeaves(spawnLeaves(500, 8));
+  renderer.setArrows({ data: new Float32Array([0, 0, 0, 30, 100, 100, 1, 20]), count: 2 });
+  renderer.setStreaks({ data: new Float32Array([0, 0, 0, 30, 1]), count: 1 });
+  renderer.render();
+  for (const bad of [{ data: null, count: 3 }, { data: new Float32Array(4), count: 99 }, 'arrows', { data: new Float32Array([NaN, 0, 0, 30]), count: 1 }]) {
+    renderer.setArrows(bad);
+    renderer.setStreaks(bad);
+    renderer.render();
   }
   assert(renderer.gl.getError() === renderer.gl.NO_ERROR, 'gl.getError() reported a problem');
 });

@@ -2,7 +2,7 @@ import {
   leafVertex, leafFragment, voidVertex, voidFragment, circleVertex, circleFragment,
   groundBakeVertex, groundBakeFragment, groundVertex, groundFragment,
   leafShadowVertex, leafShadowFragment, obstacleShadowVertex, obstacleShadowFragment, blurFragment,
-  shadowCompositeFragment,
+  shadowCompositeFragment, arrowVertex, arrowFragment, streakVertex, streakFragment,
 } from './shaders.js';
 import { projection, worldRect } from './math.js';
 import {
@@ -652,6 +652,107 @@ export function createRenderer(canvas) {
     return true;
   }
 
+  // ---------- The wind visualizer (step 10e): arrows (V) and streaks, one instanced call each ----------
+  // Arrow mesh: 4 floats per vertex (t, offsetX, offsetY, isHead), 9 vertices = 3 triangles:
+  // the shaft (2 triangles, 2.4 units wide, ending where the head starts) and the head (8 long, 9 wide).
+  const ARROW_MESH = new Float32Array([
+    0, 0, -1.2, 0,   1, -8, -1.2, 0,   1, -8, 1.2, 0,    // shaft, first half
+    0, 0, -1.2, 0,   1, -8, 1.2, 0,    0, 0, 1.2, 0,     // shaft, second half
+    1, -8, -4.5, 1,  1, 0, 0, 1,       1, -8, 4.5, 1,    // head
+  ]);
+  const MAX_ARROWS = 1024;
+  const MAX_STREAKS = 5000;
+  const arrowProgram = createProgram(gl, arrowVertex, arrowFragment);
+  const arProjection = gl.getUniformLocation(arrowProgram, 'uProjection');
+  const arrowData = new Float32Array(MAX_ARROWS * 4);
+  const arrowBuffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, arrowBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, arrowData.byteLength, gl.DYNAMIC_DRAW);
+  const arrowVao = gl.createVertexArray();
+  gl.bindVertexArray(arrowVao);
+  const arrowMeshBuffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, arrowMeshBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, ARROW_MESH, gl.STATIC_DRAW);
+  attribute(gl.getAttribLocation(arrowProgram, 'aShape'), 4, 16, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, arrowBuffer);
+  attribute(gl.getAttribLocation(arrowProgram, 'aArrow'), 4, 16, 0, 1);
+  gl.bindVertexArray(null);
+  let arrowCount = 0;
+
+  const streakProgram = createProgram(gl, streakVertex, streakFragment);
+  const stProjection = gl.getUniformLocation(streakProgram, 'uProjection');
+  const streakData = new Float32Array(MAX_STREAKS * 5);
+  const streakBuffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, streakBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, streakData.byteLength, gl.DYNAMIC_DRAW);
+  const streakVao = gl.createVertexArray();
+  gl.bindVertexArray(streakVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, squareBuffer);
+  attribute(gl.getAttribLocation(streakProgram, 'aCorner'), 2, 0, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, streakBuffer);
+  attribute(gl.getAttribLocation(streakProgram, 'aStreak'), 4, 20, 0, 1);
+  attribute(gl.getAttribLocation(streakProgram, 'aOpacity'), 1, 20, 16, 1);
+  gl.bindVertexArray(null);
+  let streakCount = 0;
+
+  // Copy `count` records of `size` floats from source into target, skipping any with a broken number
+  // (and, if skipIfZero is given, any whose float at that index is 0 or less: an arrow with no length,
+  // an invisible streak). Returns how many were kept. Bad input keeps nothing.
+  function copyRecords(input, size, target, max, skipIfZero) {
+    if (!input || !(input.data instanceof Float32Array) || !isNumber(input.count)) {
+      return 0;
+    }
+    const n = Math.min(Math.floor(input.count), Math.floor(input.data.length / size), max);
+    let kept = 0;
+    for (let i = 0; i < n; i++) {
+      const o = i * size;
+      let ok = input.data[o + skipIfZero] > 0;
+      for (let k = 0; k < size && ok; k++) ok = isNumber(input.data[o + k]);
+      if (!ok) continue;
+      for (let k = 0; k < size; k++) target[kept * size + k] = input.data[o + k];
+      kept++;
+    }
+    return kept;
+  }
+
+  // Arrows to draw: { data, count } from sampleWindField (x, y, angle, length each), or null for none.
+  function setArrows(field) {
+    arrowCount = copyRecords(field, 4, arrowData, MAX_ARROWS, 3);
+    if (arrowCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, arrowBuffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, arrowData, 0, arrowCount * 4);
+    }
+  }
+
+  // Streaks to draw: { data, count } from packStreaks (x, y, angle, length, opacity each), or null.
+  function setStreaks(streaks) {
+    streakCount = copyRecords(streaks, 5, streakData, MAX_STREAKS, 4);
+    if (streakCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, streakBuffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, streakData, 0, streakCount * 5);
+    }
+  }
+
+  // Streaks, then arrows, over the leaves and obstacles (not in the gray-box look).
+  function drawWindView(proj) {
+    if (grayBox) {
+      return;
+    }
+    if (streakCount > 0) {
+      gl.useProgram(streakProgram);
+      gl.uniformMatrix3fv(stProjection, false, proj);
+      gl.bindVertexArray(streakVao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, streakCount);
+    }
+    if (arrowCount > 0) {
+      gl.useProgram(arrowProgram);
+      gl.uniformMatrix3fv(arProjection, false, proj);
+      gl.bindVertexArray(arrowVao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 9, arrowCount);
+    }
+    gl.bindVertexArray(null);
+  }
+
   // Step 3 of the shadows: lay the blurred shadow over the ground (normal blending is on by then).
   function drawShadowComposite() {
     gl.useProgram(compositeProgram);
@@ -667,9 +768,25 @@ export function createRenderer(canvas) {
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
-  // Filled obstacles, then (in debug view) the outlines. Called after the leaves are drawn.
+  // Filled obstacles. Called after the leaves are drawn.
   function drawCircles(proj) {
-    if (obstacleCount === 0 && !(debug && leafCount > 0)) {
+    if (obstacleCount === 0) {
+      return;
+    }
+    gl.useProgram(circleProgram);
+    gl.uniformMatrix3fv(cProjection, false, proj);
+    gl.bindVertexArray(obstacleVao);
+    gl.uniform1f(cLeafRadius, 0);
+    gl.uniform1f(cOutline, 0);
+    gl.uniform1f(cLighting, lit() ? 1 : 0);
+    gl.uniform3fv(cLight, light);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, obstacleCount);
+    gl.bindVertexArray(null);
+  }
+
+  // Debug view (D): the collision circles of the obstacles and the leaves, drawn last of all.
+  function drawDebugRings(proj) {
+    if (!debug || (obstacleCount === 0 && leafCount === 0)) {
       return;
     }
     gl.useProgram(circleProgram);
@@ -677,17 +794,11 @@ export function createRenderer(canvas) {
     if (obstacleCount > 0) {
       gl.bindVertexArray(obstacleVao);
       gl.uniform1f(cLeafRadius, 0);
-      gl.uniform1f(cOutline, 0);
-      gl.uniform1f(cLighting, lit() ? 1 : 0);
-      gl.uniform3fv(cLight, light);
+      gl.uniform1f(cOutline, 1);
+      gl.uniform4f(cOutlineColor, 0.35, 0.9, 1.0, 0.9);   // cyan: obstacle collision circles
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, obstacleCount);
-      if (debug) {
-        gl.uniform1f(cOutline, 1);
-        gl.uniform4f(cOutlineColor, 0.35, 0.9, 1.0, 0.9);   // cyan: obstacle collision circles
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, obstacleCount);
-      }
     }
-    if (debug && leafCount > 0) {
+    if (leafCount > 0) {
       gl.bindVertexArray(leafRingVao);
       gl.uniform1f(cLeafRadius, LEAF_RADIUS);
       gl.uniform1f(cOutline, 1);
@@ -777,8 +888,11 @@ export function createRenderer(canvas) {
     if (leafCount > 0) {
       drawLeaves(proj);
     }
-    // Obstacles over the leaves (a leaf brushing a rock looks tucked under it), then debug rings.
+    // Obstacles over the leaves (a leaf brushing a rock looks tucked under it), then the wind streaks and
+    // arrows (step 10e), then the debug rings over everything.
     drawCircles(proj);
+    drawWindView(proj);
+    drawDebugRings(proj);
   }
 
   function drawLeaves(proj) {
@@ -799,6 +913,7 @@ export function createRenderer(canvas) {
 
   return {
     gl, render, setLeaves, setVoid, setObstacles, setDebug, setGrayBox, setLighting, setLight,
+    setArrows, setStreaks,
     groundBakes: () => bakes,                // how many times the ground was baked (for tests)
     shadowBuilds: () => shadowBuildCount,    // how many times the shadow buffer was made (for tests)
   };

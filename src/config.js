@@ -149,3 +149,12 @@ export const VORTEX_SPIN = Math.PI;     // radians per second: half a turn per s
 export const VORTEX_RADIUS = 70;        // the dark core and strong arms; they fade out by the pull radius
 export const GLOW_DECAY = 0.5;          // seconds for the capture glow to fade to 37%
 export const GLOW_PER_LEAF = 0.08;      // glow added by each swallowed leaf (the glow is capped at 1)
+
+// Step 10e: the wind visualizer (see src/windfield.js).
+export const ARROW_SPACING = 100;     // one arrow per 100 x 100 square (16 x 9 = 144 over the world)
+export const ARROW_MAX = 45;          // world units: the length of an arrow in the fastest wind
+export const STREAK_COUNT = 300;      // wind streaks (Tuning can change it)
+export const STREAK_LIFE_MIN = 1.5;   // seconds a streak lives, at least
+export const STREAK_LIFE_MAX = 3;     // and at most
+export const STREAK_LENGTH_MAX = 40;  // world units
+export const STREAK_STRETCH = 0.06;   // a streak is as long as the distance the air moves in this many seconds

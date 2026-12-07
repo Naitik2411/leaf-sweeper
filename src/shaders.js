@@ -685,3 +685,79 @@ void main() {
   float cover = texture(uShadow, gl_FragCoord.xy / uCanvas).r;
   outColor = vec4(uShadowColor, uStrength * cover);
 }`;
+
+
+// ---------- The wind visualizer (step 10e) ----------
+
+// Arrows (V key), vertex shader. One small arrow mesh, drawn once per arrow (instancing).
+//   aShape  one vertex of the arrow: (t, offsetX, offsetY, isHead). Its place along the arrow is
+//           t * length + offsetX: t = 0 is the tail, t = 1 the tip; offsetX = -8 is 8 units back from the
+//           tip, where the head starts. The shaft is 2.4 units wide, the head 9 wide and 8 long.
+//   aArrow  this arrow: x, y (its tail), angle (radians), length (world units)
+// A short arrow shrinks its head too (head scale = length / 12, at most 1), so the head never sticks out
+// behind the tail.
+export const arrowVertex = `#version 300 es
+in vec4 aShape;
+in vec4 aArrow;
+uniform mat3 uProjection;
+
+void main() {
+  float len = max(aArrow.w, 0.0);
+  float headScale = min(1.0, len / 12.0);
+  vec2 local = vec2(aShape.x * len + aShape.y * headScale,
+                    aShape.z * (aShape.w > 0.5 ? headScale : 1.0));
+  float c = cos(aArrow.z);
+  float s = sin(aArrow.z);
+  vec2 world = aArrow.xy + vec2(local.x * c - local.y * s, local.x * s + local.y * c);
+  vec3 clip = uProjection * vec3(world, 1.0);
+  gl_Position = vec4(clip.xy, 0.0, 1.0);
+}`;
+
+export const arrowFragment = `#version 300 es
+precision mediump float;
+out vec4 outColor;
+void main() {
+  outColor = vec4(0.95, 0.95, 0.92, 0.65);   // light, a little see-through
+}`;
+
+// Streaks, vertex shader: a thin rectangle centered on the streak, stretched along its angle.
+//   aCorner   -1 to 1: x along the streak, y across it
+//   aStreak   x, y (center), angle, length
+//   aOpacity  0 to 1 (from packStreaks: fades in and out, bolder in a stronger wind)
+export const streakVertex = `#version 300 es
+in vec2 aCorner;
+in vec4 aStreak;
+in float aOpacity;
+uniform mat3 uProjection;
+out vec2 vUv;
+flat out float vOpacity;
+
+void main() {
+  vec2 dir = vec2(cos(aStreak.z), sin(aStreak.z));
+  vec2 across = vec2(-dir.y, dir.x);
+  float halfLength = max(aStreak.w, 0.0) * 0.5;
+  vec2 world = aStreak.xy + dir * (aCorner.x * halfLength) + across * (aCorner.y * 1.6);
+  vec3 clip = uProjection * vec3(world, 1.0);
+  gl_Position = vec4(clip.xy, 0.0, 1.0);
+  vUv = aCorner;
+  vOpacity = aOpacity;
+}`;
+
+// Streaks, fragment shader: soft across (fading to 0 at the sides) and tapered toward both ends
+// (1 - x^2), so each streak looks like a wisp of moving air, not a hard line. At most 45% opaque:
+// streaks are polish and must not hide the leaves.
+export const streakFragment = `#version 300 es
+precision mediump float;
+in vec2 vUv;
+flat in float vOpacity;
+out vec4 outColor;
+
+void main() {
+  float side = 1.0 - smoothstep(0.4, 1.0, abs(vUv.y));
+  float ends = 1.0 - vUv.x * vUv.x;
+  float alpha = 0.45 * clamp(vOpacity, 0.0, 1.0) * side * ends;
+  if (alpha <= 0.001) {
+    discard;
+  }
+  outColor = vec4(0.92, 0.94, 0.88, alpha);
+}`;

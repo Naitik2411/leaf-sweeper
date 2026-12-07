@@ -33,6 +33,7 @@ node tests/crowd.test.js
 node tests/lighting.test.js
 node tests/vortex.test.js
 node tests/voidsteps.test.js
+node tests/windfield.test.js
 node tests/play.test.js
 ```
 
@@ -51,6 +52,7 @@ Hold the mouse button (or a finger) on the field: the wind blows from that spot 
 - `D`: show or hide the collision circles of the obstacles (cyan) and the leaves (white).
 - `G`: switch to the gray-box look (plain orange rectangles on a flat ground, as before step 10) and back, to compare.
 - `L`: switch lighting and soft shadows off and back on, to compare.
+- `V`: show or hide the wind arrows (the wind plus the void's pull, every 100 units).
 - `T`: show or hide the developer panel: the live wind and the Tuning folder (friction, top speed, gusts, spin, suction, void radius, Gale distance, turn rate, build time).
 - `P`: pause and unpause the simulation.
 - `F`: hide and show the FPS counter.
@@ -72,6 +74,7 @@ src/control.js    mouse-aim wind: aim, turn limit, build-up (no WebGL)
 src/crowd.js      pile rules: leaves per square, spreading, shelter (no WebGL)
 src/lighting.js   the sun, shadow offsets, leaf height, blur weights (no WebGL)
 src/vortex.js     the void's spiral arms and capture glow (no WebGL)
+src/windfield.js  the wind visualizer: arrow grid and wind streaks (no WebGL)
 src/random.js     seeded random numbers (no WebGL)
 src/fps.js        FPS counter (no WebGL)
 src/renderer.js   WebGL setup, the ground baked into a texture, soft shadows (offscreen buffer and blur), instanced leaves, the void, instanced obstacles and debug rings
@@ -102,4 +105,5 @@ libs/             third-party libraries: Tweakpane 4.0.5 (MIT license)
 - [x] Step 10b: ground texture (an autumn lawn from our own noise on the GPU, baked once)
 - [x] Step 10c: lighting (folded leaves, domed rocks, lit bark) and soft shadows that show how high things are
 - [x] Step 10d: the void as a turning violet vortex that twists the lawn into it and glows when it swallows leaves
-- [ ] Step 10e onward: see the build order
+- [x] Step 10e: wind visualizer: faint wind streaks while the wind blows, and wind arrows on V
+- [ ] Step 11: performance check, cleanup, final report, demo

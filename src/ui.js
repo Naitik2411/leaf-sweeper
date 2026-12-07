@@ -9,7 +9,7 @@ import { windName } from './physics.js';
 
 // settings: { bearing, speed, friction, topSpeed, gustStrength, gustSize, spinAmount, suction,
 //   voidRadius, galeDistance, turnRate, buildTime, pileCap, spreadSpeed, shelter, sunBearing, sunElevation,
-//   shadowStrength, shadowBlur }. The tuning sliders change these values in place.
+//   shadowStrength, shadowBlur, streaks, streakCount }. The tuning sliders change these values in place.
 // Adds a read-only `strength` property (Calm, Breeze, Wind, Gale) that the panel displays.
 export function createControls(settings) {
   const pane = new Pane({ title: 'Developer (T)' });   // appears in the top right corner of the page
@@ -48,6 +48,9 @@ export function createControls(settings) {
   tuning.addBinding(settings, 'sunElevation', { label: 'sun height', min: 5, max: 90, step: 1 });
   tuning.addBinding(settings, 'shadowStrength', { label: 'shadow', min: 0, max: 1, step: 0.05 });
   tuning.addBinding(settings, 'shadowBlur', { label: 'shadow blur', min: 0, max: 8, step: 0.25 });
+  // Step 10e: the wind streaks.
+  tuning.addBinding(settings, 'streaks', { label: 'streaks' });
+  tuning.addBinding(settings, 'streakCount', { label: 'streak count', min: 0, max: 2000, step: 50 });
 
 
   return pane;

@@ -7,6 +7,7 @@ import { createWindControl, setPointer, stepWindControl, pointerToWorld } from '
 import { createNoise } from './noise.js';
 import { createCrowd, countCells, shelterLeaves, spreadLeaves } from './crowd.js';
 import { updateGlow } from './vortex.js';
+import { sampleWindField, createStreaks, stepStreaks, packStreaks, ARROW_FLOATS, STREAK_FLOATS } from './windfield.js';
 import { createLoop } from './loop.js';
 import { createFpsCounter } from './fps.js';
 import { createControls } from './ui.js';
@@ -15,7 +16,7 @@ import {
   GUST_STRENGTH, GUST_SIZE, SPIN_AMOUNT, MAX_LEAVES,
   VOID_X, VOID_Y, VOID_RADIUS, CAPTURE_RADIUS, SUCTION_MAX, VOID_DISC_RADIUS,
   AIM_GALE_DISTANCE, WIND_TURN_RATE, WIND_BUILD_TIME, OBSTACLES, PILE_CAP, SPREAD_SPEED, SHELTER,
-  SUN_BEARING, SUN_ELEVATION, SHADOW_STRENGTH, SHADOW_BLUR,
+  SUN_BEARING, SUN_ELEVATION, SHADOW_STRENGTH, SHADOW_BLUR, STREAK_COUNT, ARROW_SPACING,
 } from './config.js';
 
 const canvas = document.querySelector('#game');
@@ -49,6 +50,12 @@ try {
   let lightingView = true;            // L: lighting and soft shadows (step 10c), on or off
   let voidTime = 0;                   // step 10d: game time for the swirl (it stops while paused)
   let voidGlow = 0;                   // step 10d: the capture glow, 0 to 1
+  let arrowsView = false;             // V: the wind arrows (step 10e)
+  let lastWind = null;                // the wind of the last update, for the arrows and streaks
+  const STREAK_SEED = LEAF_SEED + 31; // streaks have their own random stream
+  let streaks = createStreaks(STREAK_COUNT, STREAK_SEED);
+  const streakOut = new Float32Array(5000 * STREAK_FLOATS);   // reused every frame
+  const arrowOut = new Float32Array(1024 * ARROW_FLOATS);
   let leaves = spawnLeaves(LEAF_COUNT, LEAF_SEED);   // 1000 still leaves, same layout every load
   let game = createGame(leaves.length);              // counter, timer, win
   let round = 0;          // each reset uses a new seed, so each round has a new layout
@@ -84,6 +91,8 @@ try {
     sunElevation: SUN_ELEVATION,   // degrees above the ground: lower = longer shadows
     shadowStrength: SHADOW_STRENGTH, // how dark a full shadow is, 0 to 1
     shadowBlur: SHADOW_BLUR,       // how soft shadow edges are
+    streaks: true,                 // step 10e: wind streaks while the wind blows
+    streakCount: STREAK_COUNT,     // how many
   };
   const crowd = createCrowd();     // step 9b: the grid the pile rules count leaves in (reused every frame)
   const pane = createControls(settings);
@@ -272,6 +281,11 @@ try {
       spreadLeaves(crowd, leaves, dt, rules);
       advanceGusts(gusts, wind, dt);   // then time moves on and the gust pattern drifts downwind
       const removed = removeFinished(leaves);   // leaves the void has finished with (swap-and-pop)
+      // Step 10e: the streaks drift with the same wind and pull (a new count from Tuning makes new streaks).
+      const wantStreaks = Math.max(0, Math.min(5000, Math.round(settings.streakCount)));
+      if (wantStreaks !== streaks.count) streaks = createStreaks(wantStreaks, STREAK_SEED);
+      stepStreaks(streaks, wind, dt);
+      lastWind = wind;
       voidTime += dt;                                  // the swirl turns with game time
       voidGlow = updateGlow(voidGlow, removed, dt);    // and glows for a moment after each capture
       updateGame(game, { dt, windSpeed: settings.speed, removed, remaining: leaves.length });
@@ -284,6 +298,11 @@ try {
         time: voidTime, glow: voidGlow,
       });
       renderer.setLeaves(leaves);
+      // Step 10e: streaks (faint, while the wind blows) and arrows (V), from the last update's wind.
+      renderer.setStreaks(settings.streaks && lastWind
+        ? { data: streakOut, count: packStreaks(streaks, lastWind, settings.speed, settings.topSpeed, streakOut) }
+        : null);
+      renderer.setArrows(arrowsView && lastWind ? sampleWindField(lastWind, ARROW_SPACING, arrowOut) : null);
       renderer.setLight({ bearing: settings.sunBearing, elevation: settings.sunElevation,
         strength: settings.shadowStrength, blur: settings.shadowBlur });   // cheap: the Tuning sliders can change them
       renderer.render();
@@ -303,7 +322,7 @@ try {
   // ---------- Keys ----------
   // P pauses, F shows or hides the FPS counter, T the developer panel, R resets the scene,
   // D shows or hides the collision circles, G switches to the gray-box look of steps 2 to 9 and back,
-  // L switches lighting and soft shadows (step 10c) off and on.
+  // L switches lighting and soft shadows (step 10c) off and on, V shows or hides the wind arrows (step 10e).
   window.addEventListener('keydown', (e) => {
     // Ignore held keys, and keys typed into a text box (the developer panel has number boxes).
     if (e.repeat || (e.target instanceof HTMLElement && e.target.closest('input, textarea'))) {
@@ -326,6 +345,8 @@ try {
     } else if (e.code === 'KeyL') {
       lightingView = !lightingView;
       renderer.setLighting(lightingView);
+    } else if (e.code === 'KeyV') {
+      arrowsView = !arrowsView;
     }
   });
 
