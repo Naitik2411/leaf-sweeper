@@ -95,6 +95,7 @@ libs/             third-party libraries: Tweakpane 4.0.5 (MIT license)
 - [x] Step 8: mouse-aim wind (hold to blow), wind compass, Reset Scene, +100 leaves
 - [x] Step 9: obstacles (rocks and trunks) with bouncing, debug circles
 - [x] Step 9b: pile rules, so the corner-pile trick no longer clears the field in seconds (built after 10b)
+  - Bug found (Dec 7): leaves can get stuck circling just outside the void's capture radius once the wind stops. Cause: each frame moves a leaf with the void's pull held fixed for the whole frame (the step 5 exact step); near the center the pull turns quickly as the leaf circles, and that frame-sized step creates a false stable orbit at about 32 units (38 at 30 FPS), just outside the 30-unit capture radius. Step 9b's spreading pushes crowded leaves sideways there, so a big batch knocks many of them into that orbit. Not caused by 10c or 10d.
 - [x] Step 10a: Bézier leaf shape and autumn colors, gray-box look on G
 - [x] Step 10b: ground texture (an autumn lawn from our own noise on the GPU, baked once)
 - [x] Step 10c: lighting (folded leaves, domed rocks, lit bark) and soft shadows that show how high things are
