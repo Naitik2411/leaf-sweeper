@@ -1373,3 +1373,57 @@ test('render 11: GPU timing: off by default; when on, it reports per-pass times 
   renderer.render();
   assert(renderer.gl.getError() === renderer.gl.NO_ERROR, 'gl.getError() reported a problem');
 });
+test('normal mapping changes leaf lighting', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+
+  renderer.setLeaves([{
+    x: 400,
+    y: 0,
+    angle: 0,
+    scale: 5,
+    fade: 1,
+    tint: 0.5
+  }]);
+
+  function sampleLeaf() {
+    const colors = [];
+
+    for (let x = -30; x <= 30; x += 5) {
+      for (let y = -15; y <= 15; y += 5) {
+        colors.push(
+          ...pixelAtWorld(renderer, canvas, 400 + x, y)
+        );
+      }
+    }
+
+    return colors;
+  }
+
+  renderer.setLighting(true);
+  renderer.setNormalMapping(false);
+  renderer.render();
+
+  const original = sampleLeaf();
+
+  renderer.setNormalMapping(true);
+  renderer.setBumpStrength(2);
+  renderer.render();
+
+  const mapped = sampleLeaf();
+
+  assert(
+    mapped.some((v, i) => Math.abs(v - original[i]) > 3),
+    'Normal mapping did not change the lighting'
+  );
+
+  renderer.setBumpStrength(0);
+  renderer.render();
+
+  const disabled = sampleLeaf();
+
+  assert(
+    disabled.every((v, i) => Math.abs(v - original[i]) <= 1),
+    'Zero bump strength did not restore original lighting'
+  );
+});
