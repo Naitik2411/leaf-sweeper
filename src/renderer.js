@@ -8,12 +8,14 @@ import {
   groundBakeVertex, groundBakeFragment, groundVertex, groundFragment,
   leafShadowVertex, leafShadowFragment, obstacleShadowVertex, obstacleShadowFragment, blurFragment,
   shadowCompositeFragment, arrowVertex, arrowFragment, streakVertex, streakFragment,
+  heatmapVertex, heatmapFragment,
 } from './shaders.js';
 import { projection, worldRect } from './math.js';
 import {
   WORLD_WIDTH, WORLD_HEIGHT, LEAF_RADIUS, MAX_LEAVES, GROUND_SEED, SUN_BEARING, SUN_ELEVATION,
-  SHADOW_STRENGTH, SHADOW_BLUR, SHADOW_TAPS, ROCK_HEIGHT, TRUNK_HEIGHT,
+  SHADOW_STRENGTH, SHADOW_BLUR, SHADOW_TAPS, ROCK_HEIGHT, TRUNK_HEIGHT, CROWD_CELL,
 } from './config.js';
+import { HEATMAP_COLS, HEATMAP_ROWS } from './heatmap.js';
 import { lightVector, shadowOffset, leafHeight, gaussianWeights } from './lighting.js';
 import { noiseTable } from './noise.js';
 import { buildLeafMesh, buildRectMesh, FLOATS_PER_VERTEX } from './leafmesh.js';
@@ -899,6 +901,95 @@ export function createRenderer(canvas) {
     }
   }
 
+  // ---------- Leaf density heatmap (Contribution 3) ----------
+  const heatmapProgram = createProgram(gl, heatmapVertex, heatmapFragment);
+  const hmCorner = gl.getAttribLocation(heatmapProgram, 'aCorner');
+  const hmProjection = gl.getUniformLocation(heatmapProgram, 'uProjection');
+  const hmHalfWorld = gl.getUniformLocation(heatmapProgram, 'uHalfWorld');
+  const hmDensity = gl.getUniformLocation(heatmapProgram, 'uDensity');
+  const hmCellSize = gl.getUniformLocation(heatmapProgram, 'uCellSize');
+  const hmGridSize = gl.getUniformLocation(heatmapProgram, 'uGridSize');
+  const hmOpacity = gl.getUniformLocation(heatmapProgram, 'uOpacity');
+  const heatmapVao = squareVao(hmCorner);
+
+  const densityTexture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, densityTexture);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(
+    gl.TEXTURE_2D, 0, gl.R8, HEATMAP_COLS, HEATMAP_ROWS, 0,
+    gl.RED, gl.UNSIGNED_BYTE, null
+  );
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+
+  let heatmapEnabled = false;
+  let heatmapOpacity = 0.5;
+  let heatmapSmooth = false;
+  let heatmapHasData = false;
+
+  function setHeatmapEnabled(on) {
+    heatmapEnabled = Boolean(on);
+  }
+
+  function setHeatmapOpacity(value) {
+    if (Number.isFinite(value)) {
+      heatmapOpacity = Math.min(1, Math.max(0, value));
+    }
+  }
+
+  function setHeatmapSmooth(on) {
+    heatmapSmooth = Boolean(on);
+    const filter = heatmapSmooth ? gl.LINEAR : gl.NEAREST;
+    gl.bindTexture(gl.TEXTURE_2D, densityTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  // Upload packed density { width, height, data: Uint8Array }, or null to clear.
+  function setHeatmapDensity(packed) {
+    if (!packed || !(packed.data instanceof Uint8Array)) {
+      heatmapHasData = false;
+      return;
+    }
+    const w = packed.width | 0;
+    const h = packed.height | 0;
+    if (w !== HEATMAP_COLS || h !== HEATMAP_ROWS || packed.data.length < w * h) {
+      heatmapHasData = false;
+      return;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, densityTexture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage2D(
+      gl.TEXTURE_2D, 0, 0, 0, w, h,
+      gl.RED, gl.UNSIGNED_BYTE, packed.data
+    );
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    heatmapHasData = true;
+  }
+
+  function drawHeatmap(proj) {
+    if (!heatmapEnabled || !heatmapHasData || grayBox) {
+      return;
+    }
+    gl.useProgram(heatmapProgram);
+    gl.uniformMatrix3fv(hmProjection, false, proj);
+    gl.uniform2f(hmHalfWorld, WORLD_WIDTH / 2, WORLD_HEIGHT / 2);
+    gl.uniform1f(hmCellSize, CROWD_CELL);
+    gl.uniform2f(hmGridSize, HEATMAP_COLS, HEATMAP_ROWS);
+    gl.uniform1f(hmOpacity, heatmapOpacity);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, densityTexture);
+    gl.uniform1i(hmDensity, 0);
+    gl.bindVertexArray(heatmapVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
   // Match the canvas's real pixel size to the screen, so it stays sharp on high-resolution displays.
   function resize() {
     const dpr = window.devicePixelRatio || 1;
@@ -1047,6 +1138,9 @@ export function createRenderer(canvas) {
       timed('shadows', () => drawShadowComposite());
     }
 
+    // Contribution 3: density heatmap under the leaves so piles stay readable.
+    timed('heatmap', () => drawHeatmap(proj));
+
     if (leafCount > 0) {
       timed('leaves', () => drawLeaves(proj));
     }
@@ -1093,6 +1187,7 @@ export function createRenderer(canvas) {
     gl, render, setLeaves, setVoid, setObstacles, setDebug, setGrayBox, setLighting, setLight,
     setNormalMapping, setBumpStrength, setGlossMapping, setShininess, setSpecularStrength,
     setArrows, setStreaks, setGpuTiming, gpuTimes,
+    setHeatmapEnabled, setHeatmapOpacity, setHeatmapSmooth, setHeatmapDensity,
     groundBakes: () => bakes,                // how many times the ground was baked (for tests)
     shadowBuilds: () => shadowBuildCount,    // how many times the shadow buffer was made (for tests)
   };

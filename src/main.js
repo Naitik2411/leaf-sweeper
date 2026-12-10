@@ -10,6 +10,7 @@ import { createGame, updateGame, addLeavesToGame, formatTime, leavesToAdd } from
 import { createWindControl, setPointer, stepWindControl, pointerToWorld } from './control.js';
 import { createNoise } from './noise.js';
 import { createCrowd, countCells, shelterLeaves, spreadLeaves } from './crowd.js';
+import { createHeatmapBuffer, packDensity } from './heatmap.js';
 import { updateGlow } from './vortex.js';
 import { sampleWindField, createStreaks, stepStreaks, packStreaks, ARROW_FLOATS, STREAK_FLOATS } from './windfield.js';
 import { fpsStats, average, formatTable } from './bench.js';
@@ -29,6 +30,8 @@ const canvas = document.querySelector('#game');
 const errorBox = document.querySelector('#error');
 const pausedLabel = document.querySelector('#paused');
 const statsBox = document.querySelector('#stats');
+const heatmapLegend = document.querySelector('#heatmap-legend');
+const heatmapCapLabel = document.querySelector('#heatmap-cap');
 const hudCount = document.querySelector('#hud-count');
 const hudFill = document.querySelector('#hud-fill');
 const hudTime = document.querySelector('#hud-time');
@@ -108,10 +111,35 @@ try {
     glossMapping: false,       // Contribution 2: Blinn-Phong specular from the gloss map (M)
     shininess: 32,
     specularStrength: 0.35,
+    heatmap: false,            // Contribution 3: density heatmap (H)
+    heatmapOpacity: 0.5,
+    heatmapSmooth: false,
   };
   const crowd = createCrowd();     // step 9b: the grid the pile rules count leaves in (reused every frame)
+  // Separate visualization grid so packing the heatmap never touches the physics counts mid-frame.
+  const heatCrowd = createCrowd();
+  const heatBuffer = createHeatmapBuffer();
   const pane = createControls(settings);
   pane.hidden = true;   // a developer panel: hidden until T is pressed
+
+  function refreshHeatmap() {
+    if (!settings.heatmap) {
+      renderer.setHeatmapEnabled(false);
+      renderer.setHeatmapDensity(null);
+      if (heatmapLegend) heatmapLegend.hidden = true;
+      return;
+    }
+    countCells(heatCrowd, leaves);
+    packDensity(heatCrowd, settings.pileCap, heatBuffer);
+    renderer.setHeatmapDensity(heatBuffer);
+    renderer.setHeatmapEnabled(true);
+    renderer.setHeatmapOpacity(settings.heatmapOpacity);
+    renderer.setHeatmapSmooth(settings.heatmapSmooth);
+    if (heatmapLegend) {
+      heatmapLegend.hidden = false;
+      if (heatmapCapLabel) heatmapCapLabel.textContent = String(settings.pileCap);
+    }
+  }
 
   // Gust state: our own Perlin noise (seeded, so gusts are the same on every load), the simulation
   // time, and the drift of the gust pattern. It only moves forward in update(), so pausing freezes it.
@@ -194,6 +222,7 @@ try {
     control.speed = 0;
     settings.speed = 0;
     showStats(shownStats);
+    refreshHeatmap();
   }
 
   // 100 more leaves (outside the void), at any time. The total grows and the timer keeps going.
@@ -207,6 +236,7 @@ try {
     leaves.push(...extra);
     addLeavesToGame(game, extra.length);
     showStats(shownStats);
+    refreshHeatmap();
   }
 
   // Buttons lose focus after a click, so a later Space or Enter does not press them again.
@@ -314,6 +344,13 @@ try {
     },
     render() {
       const t0 = performance.now();
+      // Contribution 3: pack density after the latest update (or while paused). Skipped when H is off.
+      if (settings.heatmap) {
+        refreshHeatmap();
+      } else {
+        renderer.setHeatmapEnabled(false);
+        if (heatmapLegend) heatmapLegend.hidden = true;
+      }
       renderer.setVoid({
         x: VOID_X, y: VOID_Y, discRadius: VOID_DISC_RADIUS, ringRadius: settings.voidRadius,
         time: voidTime, glow: voidGlow,
@@ -352,7 +389,8 @@ try {
   // P pauses, F shows or hides the FPS counter, T the developer panel, R resets the scene,
   // D shows or hides the collision circles, G switches to the gray-box look of steps 2 to 9 and back,
   // L switches lighting and soft shadows (step 10c) off and on, V shows or hides the wind arrows (step 10e),
-  // B toggles normal mapping, M toggles gloss mapping / leaf specular (Contribution 2).
+  // B toggles normal mapping, M toggles gloss mapping / leaf specular (Contribution 2),
+  // H toggles the density heatmap (Contribution 3).
   window.addEventListener('keydown', (e) => {
     // Ignore held keys, and keys typed into a text box (the developer panel has number boxes).
     if (e.repeat || (e.target instanceof HTMLElement && e.target.closest('input, textarea'))) {
@@ -383,6 +421,10 @@ try {
     } else if (e.code === 'KeyM') {
       settings.glossMapping = !settings.glossMapping;
       pane.refresh();
+    } else if (e.code === 'KeyH') {
+      settings.heatmap = !settings.heatmap;
+      pane.refresh();
+      refreshHeatmap();
     }
   });
 
@@ -406,16 +448,16 @@ try {
   // sending the draw commands, and, where the browser can measure it, GPU time per drawing pass.
   // It needs real screen frames, so keep the tab visible while it runs. Everything is put back after.
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  // Default cases: gloss OFF vs ON at 1000 / 2000 / 5000 leaves (lighting on so specular is active).
+  // Default cases: heatmap OFF vs ON at 1000 / 2000 / 5000 leaves (identical otherwise).
   const BENCH_CASES = [
-    { leaves: 1000, lighting: true, glossMapping: false },
-    { leaves: 1000, lighting: true, glossMapping: true },
-    { leaves: 2000, lighting: true, glossMapping: false },
-    { leaves: 2000, lighting: true, glossMapping: true },
-    { leaves: 5000, lighting: true, glossMapping: false },
-    { leaves: 5000, lighting: true, glossMapping: true },
+    { leaves: 1000, lighting: true, heatmap: false },
+    { leaves: 1000, lighting: true, heatmap: true },
+    { leaves: 2000, lighting: true, heatmap: false },
+    { leaves: 2000, lighting: true, heatmap: true },
+    { leaves: 5000, lighting: true, heatmap: false },
+    { leaves: 5000, lighting: true, heatmap: true },
   ];
-  const PASSES = ['ground', 'shadows', 'void', 'leaves', 'obstacles', 'wind'];
+  const PASSES = ['ground', 'shadows', 'void', 'heatmap', 'leaves', 'obstacles', 'wind'];
   async function bench({ seconds = 10, cases = BENCH_CASES } = {}) {
     const runFor = Math.max(1, Math.min(60, Number(seconds) || 10));
     const saved = {
@@ -424,6 +466,7 @@ try {
       streaks: settings.streaks,
       arrows: arrowsView,
       glossMapping: settings.glossMapping,
+      heatmap: settings.heatmap,
     };
     if (document.hidden) {
       console.warn('The tab is hidden: the browser sends no screen frames, so the benchmark cannot measure.');
@@ -438,12 +481,12 @@ try {
     const rows = [];
     try {
       for (const c of cases) {
-        const glossOn = Boolean(c.glossMapping);
-        console.log(`bench: ${c.leaves} leaves, lighting ${c.lighting ? 'on' : 'off'}, gloss ${glossOn ? 'on' : 'off'} ...`);
+        const heatOn = Boolean(c.heatmap);
+        console.log(`bench: ${c.leaves} leaves, lighting ${c.lighting ? 'on' : 'off'}, heatmap ${heatOn ? 'on' : 'off'} ...`);
         window.leafDebug.spawn(c.leaves, LEAF_SEED);
         renderer.setLighting(c.lighting);
-        settings.glossMapping = glossOn;
-        renderer.setGlossMapping(glossOn);
+        settings.heatmap = heatOn;
+        refreshHeatmap();
         benchStart = performance.now();
         benchFrames = [];
         await wait(1000);              // warm-up: the first frames include setup work
@@ -458,13 +501,12 @@ try {
         const row = {
           leaves: c.leaves,
           lighting: c.lighting ? 'on' : 'off',
-          gloss: glossOn ? 'on' : 'off',
+          heatmap: heatOn ? 'on' : 'off',
           fps: speed.fps,
           low: speed.low,
           update: average(frames.map((f) => f.update)),
           draw: average(frames.map((f) => f.draw)),
           gpu: Object.keys(gpu.passes).length ? Object.values(gpu.passes).reduce((a, b) => a + b, 0) : null,
-          gpu_leaves: gpu.passes.leaves ?? null,
         };
         // GPU pass columns get their own keys, so the 'leaves' pass cannot overwrite the leaf count.
         for (const pass of PASSES) row[`gpu_${pass}`] = gpu.passes[pass] ?? null;
@@ -478,6 +520,8 @@ try {
       renderer.setLighting(saved.lighting);
       settings.glossMapping = saved.glossMapping;
       renderer.setGlossMapping(saved.glossMapping);
+      settings.heatmap = saved.heatmap;
+      refreshHeatmap();
       settings.streaks = saved.streaks;
       arrowsView = saved.arrows;
       window.leafDebug.reset();
@@ -489,7 +533,7 @@ try {
     const gpuInfo = renderer.gpuTimes();
     const table = formatTable(rows, [
       { key: 'leaves', title: 'leaves' }, { key: 'lighting', title: 'light' },
-      { key: 'gloss', title: 'gloss' },
+      { key: 'heatmap', title: 'heat' },
       { key: 'fps', title: 'FPS', digits: 1 }, { key: 'low', title: 'low 5%', digits: 1 },
       { key: 'update', title: 'update ms', digits: 2 }, { key: 'draw', title: 'draw ms', digits: 2 },
       { key: 'gpu', title: 'GPU ms', digits: 2 },
@@ -513,13 +557,14 @@ try {
   //   leafDebug.leaveOnly(5)       keep 5 leaves, placed near the void (to test the win quickly)
   //   leafDebug.advance(4)         run 4 s of the game right now in 1/60 s steps, without waiting for
   //                                screen frames (for testing when the browser is throttled)
-  //   leafDebug.bench()            step 11: measure FPS, CPU and GPU time at 1000, 2000, 5000 leaves,
-  //                                lighting on and off (about 70 s); leafDebug.bench({ seconds: 3 }) is quicker
+  //   leafDebug.bench()            measure FPS, CPU and GPU at 1000/2000/5000 leaves, heatmap off/on
+  //                                (about 70 s); leafDebug.bench({ seconds: 3 }) is quicker
   window.leafDebug = {
     spawn(count, seed = LEAF_SEED) {
       leaves = spawnLeaves(count, seed);
       game = createGame(leaves.length);
       showStats(shownStats);   // update the leaf count right away
+      refreshHeatmap();
       return leaves.length;
     },
     reset() {
@@ -552,6 +597,7 @@ try {
         Object.assign(leaf, { x: VOID_X + 120 * Math.cos(a), y: VOID_Y + 120 * Math.sin(a), vx: 0, vy: 0 });
       });
       game.cleared = game.total - keep;   // count the dropped leaves as cleared
+      refreshHeatmap();
       return keep;
     },
     bench,

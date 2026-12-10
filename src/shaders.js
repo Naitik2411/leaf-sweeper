@@ -812,3 +812,64 @@ void main() {
   }
   outColor = vec4(0.92, 0.94, 0.88, alpha);
 }`;
+
+
+// ---------- Leaf density heatmap (Contribution 3) ----------
+// One full-world square; the fragment shader maps world position to the same crowd cell as crowd.js
+// (cell size 16, origin at world bottom-left). Do not stretch all rows over 900 units: each row is
+// exactly uCellSize tall, matching the physics grid (57 rows cover 912 units; the top strip is partial).
+
+export const heatmapVertex = `#version 300 es
+in vec2 aCorner;
+uniform mat3 uProjection;
+uniform highp vec2 uHalfWorld;
+out vec2 vWorld;
+
+void main() {
+  vWorld = aCorner * uHalfWorld;
+  vec3 clip = uProjection * vec3(vWorld, 1.0);
+  gl_Position = vec4(clip.xy, 0.0, 1.0);
+}`;
+
+export const heatmapFragment = `#version 300 es
+precision mediump float;
+in vec2 vWorld;
+uniform sampler2D uDensity;
+// highp to match the vertex shader (a shared uniform must use the same precision).
+uniform highp vec2 uHalfWorld;   // (800, 450)
+uniform float uCellSize;   // 16
+uniform vec2 uGridSize;    // (cols, rows) as floats
+uniform float uOpacity;    // 0 to 1
+
+out vec4 outColor;
+
+// Density stops match count/(2*cap): 4/16, 8/16, 12/16, 14/16, 16/16 at the default cap of 8.
+vec3 heatRgb(float d) {
+  vec3 blue   = vec3(0.15, 0.40, 0.95);
+  vec3 green  = vec3(0.15, 0.85, 0.30);
+  vec3 yellow = vec3(0.95, 0.90, 0.15);
+  vec3 orange = vec3(0.98, 0.45, 0.08);
+  vec3 red    = vec3(0.95, 0.12, 0.10);
+  if (d < 0.25) return mix(blue, green, d / 0.25);
+  if (d < 0.50) return mix(green, yellow, (d - 0.25) / 0.25);
+  if (d < 0.75) return mix(yellow, orange, (d - 0.50) / 0.25);
+  if (d < 0.875) return mix(orange, red, (d - 0.75) / 0.125);
+  return red;
+}
+
+void main() {
+  // Same cell index as countCells in crowd.js.
+  float cx = floor((vWorld.x + uHalfWorld.x) / uCellSize);
+  float cy = floor((vWorld.y + uHalfWorld.y) / uCellSize);
+  if (cx < 0.0 || cy < 0.0 || cx >= uGridSize.x || cy >= uGridSize.y) {
+    discard;
+  }
+  // Sample the cell center so NEAREST and LINEAR both read the intended cell.
+  vec2 uv = (vec2(cx, cy) + 0.5) / uGridSize;
+  float d = texture(uDensity, uv).r;
+  if (d <= 0.001) {
+    discard;   // empty cell: fully transparent
+  }
+  float alpha = clamp(uOpacity, 0.0, 1.0) * smoothstep(0.0, 0.08, d);
+  outColor = vec4(heatRgb(d), alpha);
+}`;

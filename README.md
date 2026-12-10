@@ -36,6 +36,7 @@ node tests/voidsteps.test.js
 node tests/windfield.test.js
 node tests/bench.test.js
 node tests/material.test.js
+node tests/heatmap.test.js
 node tests/play.test.js
 ```
 
@@ -56,14 +57,15 @@ Hold the mouse button (or a finger) on the field: the wind blows from that spot 
 - `L`: switch lighting and soft shadows off and back on, to compare.
 - `B`: switch tangent-space normal mapping on the leaves off and on.
 - `M`: switch gloss mapping / Blinn-Phong leaf specular off and on (uses the folded-leaf normal when `B` is off).
+- `H`: switch the leaf density heatmap off and on (blue → green → yellow → orange → red by how full each pile cell is).
 - `V`: show or hide the wind arrows (the wind plus the void's pull, every 100 units).
-- `T`: show or hide the developer panel: the live wind and the Tuning folder (friction, top speed, gusts, gust size, spin, suction, void radius, Gale distance, turn rate, build time, pile cap, spread speed, shelter, sun direction, sun height, shadow, shadow blur, streaks, streak count, normal map, bump strength, gloss map, shininess, specular).
+- `T`: show or hide the developer panel: the live wind and the Tuning folder (friction, top speed, gusts, gust size, spin, suction, void radius, Gale distance, turn rate, build time, pile cap, spread speed, shelter, sun direction, sun height, shadow, shadow blur, streaks, streak count, normal map, bump strength, gloss map, shininess, specular, density heatmap, heatmap opacity, heatmap smooth).
 - `P`: pause and unpause the simulation.
 - `F`: hide and show the FPS counter.
 
 In the browser console, `leafDebug.spawn(5000)` replaces the leaves with 5000 new ones (up to 10,000), `leafDebug.reset()` goes back to the normal 1000, `leafDebug.count()` gives the number of leaves, and `leafDebug.getLeaf(0)` shows one leaf's values. `leafDebug.wind` holds the live wind settings, `leafDebug.aim(-800, 450)` and `leafDebug.release()` hold and let go of the "mouse" at a world point, and `leafDebug.gusts` the gust time and drift. `leafDebug.game` shows the score, `leafDebug.leaveOnly(3)` keeps 3 leaves next to the void to test the win, and `leafDebug.advance(4)` runs 4 s of the game at once.
 
-**Benchmark:** with the tab visible, type `leafDebug.bench()` in the console. It plays a scripted scene for 10 s at each of 1000, 2000 and 5000 leaves, with gloss mapping off and on (lighting on; about 70 s in all), then prints a table: FPS (usual and the slowest 5% of frames), CPU milliseconds per frame for the update and for sending the draw commands, and, if the browser supports GPU timers, GPU milliseconds per drawing pass (including the leaf pass). `leafDebug.bench({ seconds: 3 })` is quicker. Pass custom `cases` with `{ leaves, lighting, glossMapping }` to compare other settings.
+**Benchmark:** with the tab visible, type `leafDebug.bench()` in the console. It plays a scripted scene for 10 s at each of 1000, 2000 and 5000 leaves, with the density heatmap off and on (about 70 s in all), then prints a table: FPS (usual and the slowest 5% of frames), CPU milliseconds per frame for the update and for sending the draw commands, and, if the browser supports GPU timers, GPU milliseconds per drawing pass (including `heatmap` and `leaves`). `leafDebug.bench({ seconds: 3 })` is quicker. Pass custom `cases` with `{ leaves, lighting, heatmap }` to compare other settings.
 
 If the browser takes the GPU away (a lost WebGL context, for example after a driver update), the game pauses with a "Graphics were reset" card and reloads itself when the graphics are back.
 
@@ -82,6 +84,7 @@ src/control.js    mouse-aim wind: aim, turn limit, build-up (no WebGL)
 src/crowd.js      pile rules: leaves per square, spreading, shelter (no WebGL)
 src/lighting.js   the sun, shadow offsets, leaf height, blur weights (no WebGL)
 src/material.js   procedural leaf normal map and gloss map (no WebGL)
+src/heatmap.js    pack crowd cell counts into a density texture buffer (no WebGL)
 src/vortex.js     the void's spiral arms and capture glow (no WebGL)
 src/windfield.js  the wind visualizer: arrow grid and wind streaks (no WebGL)
 src/bench.js      benchmark math: percentiles, FPS, the results table (no WebGL)
@@ -120,4 +123,5 @@ libs/             third-party libraries: Tweakpane 4.0.5 (MIT license)
 - [x] Step 11: performance check and cleanup (benchmark with GPU timing, lost-context handling, phone height fix)
 - [x] Contribution 1: tangent-space normal mapping on leaves (`B`, bump strength in Tuning)
 - [x] Contribution 2: gloss map + Blinn-Phong leaf specular (`M`, shininess and specular in Tuning)
+- [x] Contribution 3: real-time leaf density heatmap (`H`, opacity / smooth in Tuning)
 - [ ] Step 12: final report and demo

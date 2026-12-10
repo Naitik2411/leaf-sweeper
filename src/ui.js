@@ -72,6 +72,15 @@ export function createControls(settings) {
     max: 1,
     step: 0.05,
   });
+  // Contribution 3: leaf density heatmap (H key).
+  tuning.addBinding(settings, 'heatmap', { label: 'density heatmap' });
+  tuning.addBinding(settings, 'heatmapOpacity', {
+    label: 'heatmap opacity',
+    min: 0,
+    max: 1,
+    step: 0.05,
+  });
+  tuning.addBinding(settings, 'heatmapSmooth', { label: 'heatmap smooth' });
 
   return pane;
 }
