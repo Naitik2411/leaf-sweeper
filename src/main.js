@@ -103,6 +103,8 @@ try {
     shadowBlur: SHADOW_BLUR,       // how soft shadow edges are
     streaks: true,                 // step 10e: wind streaks while the wind blows
     streakCount: STREAK_COUNT,     // how many
+    normalMapping: false,
+    bumpStrength: 1.0,
   };
   const crowd = createCrowd();     // step 9b: the grid the pile rules count leaves in (reused every frame)
   const pane = createControls(settings);
@@ -321,6 +323,8 @@ try {
       renderer.setArrows(arrowsView && lastWind ? sampleWindField(lastWind, ARROW_SPACING, arrowOut) : null);
       renderer.setLight({ bearing: settings.sunBearing, elevation: settings.sunElevation,
         strength: settings.shadowStrength, blur: settings.shadowBlur });   // cheap: the Tuning sliders can change them
+      renderer.setNormalMapping(settings.normalMapping);
+      renderer.setBumpStrength(settings.bumpStrength);
       renderer.render();
       const t1 = performance.now();
       if (benchFrames) {
@@ -366,6 +370,9 @@ try {
       renderer.setLighting(lightingView);
     } else if (e.code === 'KeyV') {
       arrowsView = !arrowsView;
+    } else if (e.code === 'KeyB') {
+      settings.normalMapping = !settings.normalMapping;
+      pane.refresh();
     }
   });
 

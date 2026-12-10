@@ -51,7 +51,16 @@ export function createControls(settings) {
   // Step 10e: the wind streaks.
   tuning.addBinding(settings, 'streaks', { label: 'streaks' });
   tuning.addBinding(settings, 'streakCount', { label: 'streak count', min: 0, max: 2000, step: 50 });
+  tuning.addBinding(settings, 'normalMapping', {
+  label: 'normal map'
+  });
 
+  tuning.addBinding(settings, 'bumpStrength', {
+    label: 'bump strength',
+    min: 0,
+    max: 2,
+    step: 0.1
+    });
 
   return pane;
 }

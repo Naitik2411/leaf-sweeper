@@ -2,7 +2,12 @@
 // Note: "#version 300 es" must be the very first characters of each shader string.
 
 import {
-  SHADOW_TAPS, VORTEX_ARMS, VORTEX_ARM_TWIST, VORTEX_SPIN, VORTEX_RADIUS,
+  SHADOW_TAPS,
+  VORTEX_ARMS,
+  VORTEX_ARM_TWIST,
+  VORTEX_SPIN,
+  VORTEX_RADIUS,
+  LEAF_HEIGHT,
 } from './config.js';
 
 // Step 10c: how strong the two kinds of light are. Ambient light reaches every surface the same;
@@ -122,6 +127,8 @@ in float vAlong;
 uniform highp float uGrayBox;
 uniform float uLighting;   // 1 = lit (step 10c), 0 = flat colors (L key)
 uniform vec3 uLight;       // unit vector toward the sun
+uniform sampler2D uNormalMap;
+uniform float uBumpStrength;
 out vec4 outColor;
 
 const float BLADE_START = 0.16;   // along value where the stem meets the blade (see leafmesh.js)
@@ -147,11 +154,44 @@ void main() {
   if (uLighting > 0.5) {
     float side = vY >= 0.0 ? 1.0 : -1.0;
     float tilt = 0.35 + 0.45 * across * across;
-    vec3 nLocal = normalize(vec3(0.0, -side * tilt, 1.0));
-    // Rotating (0, ny) by the angle: x = 0 * cos - ny * sin, y = 0 * sin + ny * cos.
-    vec3 n = vec3(-nLocal.y * vRot.y, nLocal.y * vRot.x, nLocal.z);
-    base *= lightFactor(n, uLight);
-  }
+
+    // 1. Get the original folded leaf normal.
+    vec3 N0 = normalize(vec3(0.0, -side * tilt, 1.0));
+    vec3 nLocal = N0;
+
+    // 2. Get the normal from the texture if enabled.
+    if (uBumpStrength > 0.0) {
+        vec2 uv = vec2(
+            vAlong,
+            vY / ${LEAF_HEIGHT.toFixed(1)} + 0.5
+        );
+
+        vec3 nTan = texture(uNormalMap, uv).rgb;
+        nTan = nTan * 2.0 - 1.0;
+
+        // 3. Adjust the strength of the bumps.
+        nTan.xy *= uBumpStrength;
+        nTan = normalize(nTan);
+
+        // 4. Create the tangent frame.
+        vec3 T = vec3(1.0, 0.0, 0.0);
+        vec3 B = cross(N0, T);
+
+        mat3 TBN = mat3(T, B, N0);
+
+        nLocal = normalize(TBN * nTan);
+    }
+
+    // 5. Rotate the normal based on the leaf angle.
+    vec3 n = vec3(
+        nLocal.x * vRot.x - nLocal.y * vRot.y,
+        nLocal.x * vRot.y + nLocal.y * vRot.x,
+        nLocal.z
+    );
+
+    // 6. Calculate lighting using the new normal.
+    base *= lightFactor(normalize(n), uLight);
+}
 
   // A little lighter toward the stem end of the leaf, a little darker toward the tip.
   base *= mix(1.10, 0.95, vAlong);

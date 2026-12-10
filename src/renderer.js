@@ -2,7 +2,7 @@
 // in order: the ground (baked once into a texture), the void, the soft shadows, the leaves (one instanced
 // call), the obstacles, the wind streaks and arrows, and the debug rings. Pure helpers (packLeaves,
 // createProgram, createNoiseTexture) are exported for the tests.
-
+import { generateNormalMap } from './material.js';
 import {
   leafVertex, leafFragment, voidVertex, voidFragment, circleVertex, circleFragment,
   groundBakeVertex, groundBakeFragment, groundVertex, groundFragment,
@@ -57,6 +57,59 @@ export function packLeaves(leaves, out) {
     out[o + 6] = leafHeight(speed);
   }
   return count;
+}
+
+// 1. Generate the normal map.
+// 2. Upload the texture to the GPU.
+// 3. Set filtering and generate mipmaps.
+
+export function createNormalTexture(gl) {
+  const map = generateNormalMap(128);
+  const texture = gl.createTexture();
+
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA8,
+    map.width,
+    map.height,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    map.data
+  );
+
+  gl.texParameteri(
+    gl.TEXTURE_2D,
+    gl.TEXTURE_MIN_FILTER,
+    gl.LINEAR_MIPMAP_LINEAR
+  );
+
+  gl.texParameteri(
+    gl.TEXTURE_2D,
+    gl.TEXTURE_MAG_FILTER,
+    gl.LINEAR
+  );
+
+  gl.texParameteri(
+    gl.TEXTURE_2D,
+    gl.TEXTURE_WRAP_S,
+    gl.CLAMP_TO_EDGE
+  );
+
+  gl.texParameteri(
+    gl.TEXTURE_2D,
+    gl.TEXTURE_WRAP_T,
+    gl.CLAMP_TO_EDGE
+  );
+
+  gl.generateMipmap(gl.TEXTURE_2D);
+
+  gl.bindTexture(gl.TEXTURE_2D, null);
+
+  return texture;
 }
 
 // Compile one shader. If the GLSL has an error, throw it so we can see the message.
@@ -136,7 +189,18 @@ export function createRenderer(canvas) {
   const uGrayBox = gl.getUniformLocation(program, 'uGrayBox');
   const uLighting = gl.getUniformLocation(program, 'uLighting');
   const uLight = gl.getUniformLocation(program, 'uLight');
+  const uNormalMap = gl.getUniformLocation(
+  program, 'uNormalMap'
+);
 
+const uBumpStrength = gl.getUniformLocation(
+  program, 'uBumpStrength'
+);
+
+const normalTexture = createNormalTexture(gl);
+
+let normalMapping = false;
+let bumpStrength = 1.0;
   // Per-leaf data, 7 floats per leaf. Made once at full size (MAX_LEAVES leaves = 280 KB),
   // then refilled every frame. DYNAMIC = "we will change this often", a hint for the driver.
   const leafData = new Float32Array(MAX_LEAVES * FLOATS_PER_LEAF);
@@ -482,6 +546,16 @@ export function createRenderer(canvas) {
   function setLighting(on) {
     lighting = Boolean(on);
   }
+
+  function setNormalMapping(on) {
+  normalMapping = Boolean(on);
+}
+
+function setBumpStrength(value) {
+  if (Number.isFinite(value)) {
+    bumpStrength = Math.min(2, Math.max(0, value));
+  }
+}
 
   // Change the sun and the shadows: { bearing, elevation, strength, blur } (any of them).
   // Missing or broken values keep the current ones; strength is kept in [0, 1] and blur in [0, 8].
@@ -989,6 +1063,18 @@ export function createRenderer(canvas) {
     gl.uniform1f(uGrayBox, grayBox ? 1 : 0);
     gl.uniform1f(uLighting, lit() ? 1 : 0);
     gl.uniform3fv(uLight, light);
+    // Bind the normal map to texture unit 2.
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, normalTexture);
+    gl.uniform1i(uNormalMap, 2);
+
+    gl.uniform1f(
+      uBumpStrength,
+      normalMapping ? bumpStrength : 0
+    );
+
+    // Restore texture unit 0 for the other render passes.
+    gl.activeTexture(gl.TEXTURE0);
     const shape = grayBox ? rectShape : leafShape;
     gl.bindVertexArray(shape.vao);
     // The shape's vertices as one strip (24 triangles for the leaf, 2 for the rectangle),
@@ -998,7 +1084,8 @@ export function createRenderer(canvas) {
   }
 
   return {
-    gl, render, setLeaves, setVoid, setObstacles, setDebug, setGrayBox, setLighting, setLight,
+    gl, render, setLeaves, setVoid, setObstacles, setDebug, setGrayBox, setLighting, setLight, setNormalMapping,
+    setBumpStrength,
     setArrows, setStreaks, setGpuTiming, gpuTimes,
     groundBakes: () => bakes,                // how many times the ground was baked (for tests)
     shadowBuilds: () => shadowBuildCount,    // how many times the shadow buffer was made (for tests)
