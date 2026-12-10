@@ -11,6 +11,7 @@ import { createWindControl, setPointer, stepWindControl, pointerToWorld } from '
 import { createNoise } from './noise.js';
 import { createCrowd, countCells, shelterLeaves, spreadLeaves } from './crowd.js';
 import { createHeatmapBuffer, packDensity } from './heatmap.js';
+import { createLodController, cycleQualityMode, qualityStats, geometryWorkload, LOD_ORDER } from './lod.js';
 import { updateGlow } from './vortex.js';
 import { sampleWindField, createStreaks, stepStreaks, packStreaks, ARROW_FLOATS, STREAK_FLOATS } from './windfield.js';
 import { fpsStats, average, formatTable } from './bench.js';
@@ -24,6 +25,7 @@ import {
   VOID_X, VOID_Y, VOID_RADIUS, CAPTURE_RADIUS, SUCTION_MAX, VOID_DISC_RADIUS,
   AIM_GALE_DISTANCE, WIND_TURN_RATE, WIND_BUILD_TIME, OBSTACLES, PILE_CAP, SPREAD_SPEED, SHELTER,
   SUN_BEARING, SUN_ELEVATION, SHADOW_STRENGTH, SHADOW_BLUR, STREAK_COUNT, ARROW_SPACING,
+  LOD_DEFAULT,
 } from './config.js';
 
 const canvas = document.querySelector('#game');
@@ -114,13 +116,30 @@ try {
     heatmap: false,            // Contribution 3: density heatmap (H)
     heatmapOpacity: 0.5,
     heatmapSmooth: false,
+    renderQuality: LOD_DEFAULT, // Contribution 4: Auto / Low / Medium / High / Ultra (Q)
+    lodActive: 'High',
+    lodVertices: qualityStats(LOD_DEFAULT).vertices,
   };
   const crowd = createCrowd();     // step 9b: the grid the pile rules count leaves in (reused every frame)
   // Separate visualization grid so packing the heatmap never touches the physics counts mid-frame.
   const heatCrowd = createCrowd();
   const heatBuffer = createHeatmapBuffer();
+  const lod = createLodController({ mode: LOD_DEFAULT, quality: LOD_DEFAULT });
   const pane = createControls(settings);
   pane.hidden = true;   // a developer panel: hidden until T is pressed
+
+  function qualityLabel(name) {
+    return name ? name.charAt(0).toUpperCase() + name.slice(1) : 'High';
+  }
+
+  function applyLeafQuality(quality) {
+    const q = renderer.setLeafQuality(quality);
+    const info = renderer.leafMeshStats();
+    settings.lodActive = qualityLabel(info.quality);
+    settings.lodVertices = info.vertices;
+    return q;
+  }
+  applyLeafQuality(LOD_DEFAULT);
 
   function refreshHeatmap() {
     if (!settings.heatmap) {
@@ -150,6 +169,12 @@ try {
   // Write the FPS counter text. Called only when a new report arrives (every 0.5 s), not every frame,
   // because changing page text is slow compared with our drawing.
   function showStats(stats) {
+    const info = renderer.leafMeshStats();
+    const load = geometryWorkload(info.quality, leaves.length, { includeShadows: true });
+    const mode = settings.renderQuality;
+    const lodLine = mode === 'auto'
+      ? `${qualityLabel(info.quality)} (Auto)`
+      : qualityLabel(info.quality);
     const lines = stats
       ? [
           `FPS    ${stats.fps.toFixed(1)}`,
@@ -158,6 +183,13 @@ try {
         ]
       : ['FPS    --', 'frame  -- ms', 'work   -- ms'];
     lines.push(`leaves ${leaves.length}`);
+    lines.push(`LOD    ${lodLine}`);
+    lines.push(`verts  ${load.vertices}`);
+    lines.push(`tris   ${load.triangles}`);
+    if (info.quality !== 'high' && load.baselineVertices > 0) {
+      const pct = (100 * (load.baselineVertices - load.vertices)) / load.baselineVertices;
+      lines.push(`vsHigh ${pct >= 0 ? '-' : '+'}${Math.abs(pct).toFixed(0)}%`);
+    }
     statsBox.textContent = lines.join('\n');
   }
   showStats(null);
@@ -368,6 +400,8 @@ try {
       renderer.setGlossMapping(settings.glossMapping);
       renderer.setShininess(settings.shininess);
       renderer.setSpecularStrength(settings.specularStrength);
+      // Contribution 4: manual quality every frame; Auto also rechecks the screen-space ceiling (resize).
+      syncLodFromSettings(performance.now(), null);
       renderer.render();
       const t1 = performance.now();
       if (benchFrames) {
@@ -377,7 +411,10 @@ try {
       updateMs = 0;   // when paused, update does not run, so it adds no time
       if (stats !== shownStats) {
         shownStats = stats;
+        // Fresh FPS average (~0.5 s): Auto may step quality up or down.
+        syncLodFromSettings(t1, stats.fps);
         showStats(stats);
+        pane.refresh();
       }
       showHud();
     },
@@ -385,12 +422,35 @@ try {
   };
   const loop = createLoop(callbacks);
 
+  // Keep the renderer mesh in sync with the developer-panel quality setting (and Auto updates).
+  function syncLodFromSettings(now = performance.now(), fps = null) {
+    const mode = settings.renderQuality;
+    if (mode !== lod.getMode()) {
+      lod.setMode(mode, now);
+    }
+    const result = lod.update({
+      fps,
+      now,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      paused: loop.isPaused(),
+      hidden: document.hidden,
+    });
+    if (mode !== 'auto') {
+      applyLeafQuality(mode);
+    } else {
+      applyLeafQuality(result.quality);
+    }
+    return result;
+  }
+  syncLodFromSettings();
+
   // ---------- Keys ----------
   // P pauses, F shows or hides the FPS counter, T the developer panel, R resets the scene,
   // D shows or hides the collision circles, G switches to the gray-box look of steps 2 to 9 and back,
   // L switches lighting and soft shadows (step 10c) off and on, V shows or hides the wind arrows (step 10e),
   // B toggles normal mapping, M toggles gloss mapping / leaf specular (Contribution 2),
-  // H toggles the density heatmap (Contribution 3).
+  // H toggles the density heatmap (Contribution 3), Q cycles leaf mesh quality / Auto (Contribution 4).
   window.addEventListener('keydown', (e) => {
     // Ignore held keys, and keys typed into a text box (the developer panel has number boxes).
     if (e.repeat || (e.target instanceof HTMLElement && e.target.closest('input, textarea'))) {
@@ -425,6 +485,12 @@ try {
       settings.heatmap = !settings.heatmap;
       pane.refresh();
       refreshHeatmap();
+    } else if (e.code === 'KeyQ') {
+      settings.renderQuality = cycleQualityMode(settings.renderQuality);
+      lod.setMode(settings.renderQuality, performance.now());
+      syncLodFromSettings(performance.now(), null);
+      showStats(shownStats);
+      pane.refresh();
     }
   });
 
@@ -442,21 +508,17 @@ try {
   });
   lostReload.addEventListener('click', () => window.location.reload());
 
-  // ---------- Benchmark (step 11) ----------
+  // ---------- Benchmark (step 11 + Contribution 4) ----------
   // leafDebug.bench() plays a scripted scene for `seconds` (after a 1 s warm-up) at each setting, then
   // prints a table: FPS (usual and slowest 5% of frames), CPU time per frame for the update and for
   // sending the draw commands, and, where the browser can measure it, GPU time per drawing pass.
   // It needs real screen frames, so keep the tab visible while it runs. Everything is put back after.
+  // Auto LOD is disabled during the run so quality stays fixed for fair comparisons.
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  // Default cases: heatmap OFF vs ON at 1000 / 2000 / 5000 leaves (identical otherwise).
-  const BENCH_CASES = [
-    { leaves: 1000, lighting: true, heatmap: false },
-    { leaves: 1000, lighting: true, heatmap: true },
-    { leaves: 2000, lighting: true, heatmap: false },
-    { leaves: 2000, lighting: true, heatmap: true },
-    { leaves: 5000, lighting: true, heatmap: false },
-    { leaves: 5000, lighting: true, heatmap: true },
-  ];
+  // Default: Low / Medium / High / Ultra at 1000 / 2000 / 5000 / 10000 leaves (heatmap off, lighting on).
+  const BENCH_CASES = [1000, 2000, 5000, 10000].flatMap((leaves) =>
+    LOD_ORDER.map((quality) => ({ leaves, lighting: true, heatmap: false, quality }))
+  );
   const PASSES = ['ground', 'shadows', 'void', 'heatmap', 'leaves', 'obstacles', 'wind'];
   async function bench({ seconds = 10, cases = BENCH_CASES } = {}) {
     const runFor = Math.max(1, Math.min(60, Number(seconds) || 10));
@@ -467,6 +529,7 @@ try {
       arrows: arrowsView,
       glossMapping: settings.glossMapping,
       heatmap: settings.heatmap,
+      renderQuality: settings.renderQuality,
     };
     if (document.hidden) {
       console.warn('The tab is hidden: the browser sends no screen frames, so the benchmark cannot measure.');
@@ -482,11 +545,16 @@ try {
     try {
       for (const c of cases) {
         const heatOn = Boolean(c.heatmap);
-        console.log(`bench: ${c.leaves} leaves, lighting ${c.lighting ? 'on' : 'off'}, heatmap ${heatOn ? 'on' : 'off'} ...`);
+        const quality = c.quality ? qualityStats(c.quality).quality : LOD_DEFAULT;
+        console.log(`bench: ${c.leaves} leaves, quality ${quality}, lighting ${c.lighting ? 'on' : 'off'}, heatmap ${heatOn ? 'on' : 'off'} ...`);
         window.leafDebug.spawn(c.leaves, LEAF_SEED);
         renderer.setLighting(c.lighting);
         settings.heatmap = heatOn;
         refreshHeatmap();
+        // Fixed quality for the measurement (never Auto).
+        settings.renderQuality = quality;
+        lod.setMode(quality, performance.now());
+        applyLeafQuality(quality);
         benchStart = performance.now();
         benchFrames = [];
         await wait(1000);              // warm-up: the first frames include setup work
@@ -498,8 +566,11 @@ try {
         const gaps = frames.slice(1).map((f, i) => f.start - frames[i].start);   // time between frames
         const speed = fpsStats(gaps);
         const gpu = renderer.gpuTimes();
+        const mesh = renderer.leafMeshStats();
         const row = {
           leaves: c.leaves,
+          quality,
+          verts: mesh.vertices,
           lighting: c.lighting ? 'on' : 'off',
           heatmap: heatOn ? 'on' : 'off',
           fps: speed.fps,
@@ -524,6 +595,9 @@ try {
       refreshHeatmap();
       settings.streaks = saved.streaks;
       arrowsView = saved.arrows;
+      settings.renderQuality = saved.renderQuality;
+      lod.setMode(saved.renderQuality, performance.now());
+      syncLodFromSettings(performance.now(), null);
       window.leafDebug.reset();
       if (saved.paused) {
         loop.setPaused(true);
@@ -532,8 +606,9 @@ try {
     }
     const gpuInfo = renderer.gpuTimes();
     const table = formatTable(rows, [
-      { key: 'leaves', title: 'leaves' }, { key: 'lighting', title: 'light' },
-      { key: 'heatmap', title: 'heat' },
+      { key: 'leaves', title: 'leaves' }, { key: 'quality', title: 'LOD' },
+      { key: 'verts', title: 'v/leaf' },
+      { key: 'lighting', title: 'light' }, { key: 'heatmap', title: 'heat' },
       { key: 'fps', title: 'FPS', digits: 1 }, { key: 'low', title: 'low 5%', digits: 1 },
       { key: 'update', title: 'update ms', digits: 2 }, { key: 'draw', title: 'draw ms', digits: 2 },
       { key: 'gpu', title: 'GPU ms', digits: 2 },
@@ -557,8 +632,9 @@ try {
   //   leafDebug.leaveOnly(5)       keep 5 leaves, placed near the void (to test the win quickly)
   //   leafDebug.advance(4)         run 4 s of the game right now in 1/60 s steps, without waiting for
   //                                screen frames (for testing when the browser is throttled)
-  //   leafDebug.bench()            measure FPS, CPU and GPU at 1000/2000/5000 leaves, heatmap off/on
-  //                                (about 70 s); leafDebug.bench({ seconds: 3 }) is quicker
+  //   leafDebug.bench()            measure FPS, CPU and GPU at 1000/2000/5000/10000 leaves × Low/Med/High/Ultra
+  //                                (Auto off; ~3 min at 10 s); leafDebug.bench({ seconds: 3 }) is quicker
+  //                                Pass cases: { leaves, lighting, heatmap, quality }
   window.leafDebug = {
     spawn(count, seed = LEAF_SEED) {
       leaves = spawnLeaves(count, seed);

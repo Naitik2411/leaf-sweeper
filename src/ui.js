@@ -81,6 +81,23 @@ export function createControls(settings) {
     step: 0.05,
   });
   tuning.addBinding(settings, 'heatmapSmooth', { label: 'heatmap smooth' });
+  // Contribution 4: leaf mesh LOD (Q key). Auto picks from screen size + FPS.
+  tuning.addBinding(settings, 'renderQuality', {
+    label: 'quality',
+    options: {
+      Auto: 'auto',
+      Low: 'low',
+      Medium: 'medium',
+      High: 'high',
+      Ultra: 'ultra',
+    },
+  });
+  tuning.addBinding(settings, 'lodActive', { label: 'active LOD', readonly: true });
+  tuning.addBinding(settings, 'lodVertices', {
+    label: 'vertices/leaf',
+    readonly: true,
+    format: (v) => String(Math.round(v)),
+  });
 
   return pane;
 }

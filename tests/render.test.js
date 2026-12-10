@@ -10,10 +10,14 @@ import { perlinGlsl } from '../src/shaders.js';
 import { createNoise, noiseTable } from '../src/noise.js';
 import { watchContextLoss } from '../src/contextloss.js';
 import { projection, transformPoint } from '../src/math.js';
-import { WORLD_WIDTH, WORLD_HEIGHT, MAX_LEAVES, LEAF_WIDTH, LEAF_HEIGHT, GROUND_SEED, WIND_MAX_SPEED, CROWD_CELL } from '../src/config.js';
+import {
+  WORLD_WIDTH, WORLD_HEIGHT, MAX_LEAVES, LEAF_WIDTH, LEAF_HEIGHT, GROUND_SEED, WIND_MAX_SPEED,
+  CROWD_CELL, LOD_QUALITIES, LOD_DEFAULT,
+} from '../src/config.js';
 import {
   createHeatmapBuffer, encodeDensity, densityFromCount, HEATMAP_COLS, HEATMAP_ROWS,
 } from '../src/heatmap.js';
+import { LOD_ORDER } from '../src/lod.js';
 import { buildLeafMesh, FLOATS_PER_VERTEX } from '../src/leafmesh.js';
 import { createLeaf, stepLeaf, spawnLeaves, createWind } from '../src/physics.js';
 import { createLoop } from '../src/loop.js';
@@ -1591,4 +1595,94 @@ test('render heatmap: H-off draws no heatmap pass tint', () => {
   renderer.setHeatmapEnabled(false);
   renderer.render();
   assertColor(pixelAtWorld(renderer, canvas, 0, 0), before, 'heatmap disabled');
+});
+
+// ---------- Contribution 4: adaptive leaf mesh LOD ----------
+
+test('render LOD: default quality is High (26 vertices)', () => {
+  const canvas = makeCanvas(400, 225);
+  const renderer = createRenderer(canvas);
+  assert(renderer.getLeafQuality() === LOD_DEFAULT, `quality ${renderer.getLeafQuality()}`);
+  assert(renderer.leafMeshStats().vertices === LOD_QUALITIES.high.vertices, 'vertices');
+});
+
+test('render LOD: each quality renders a leaf and invalid names fall back to High', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  renderer.setLighting(false);
+  renderer.setLeaves([{ x: 0, y: 0, angle: 0, scale: 1, fade: 1, tint: 0.5 }]);
+  for (const name of LOD_ORDER) {
+    assert(renderer.setLeafQuality(name) === name, `set ${name}`);
+    assert(renderer.leafMeshStats().vertices === LOD_QUALITIES[name].vertices, `${name} verts`);
+    renderer.render();
+    assert(renderer.gl.getError() === renderer.gl.NO_ERROR, `gl error after ${name}`);
+    const c = pixelAtWorld(renderer, canvas, 0, 0);
+    assert(c[0] > 40, `${name} leaf not drawn (${c})`);
+  }
+  assert(renderer.setLeafQuality('nope') === 'high', 'fallback');
+  assert(renderer.getLeafQuality() === 'high', 'still high');
+});
+
+test('render LOD: High look matches the historical default mesh', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  renderer.setLighting(false);
+  renderer.setLeafQuality('high');
+  renderer.setLeaves([{ x: 0, y: 0, angle: 0, scale: 1, fade: 1, tint: 0.5 }]);
+  renderer.render();
+  const high = pixelAtWorld(renderer, canvas, 0, 0);
+  // Switching away and back must restore the same High pixel (no buffer recreation side effects).
+  renderer.setLeafQuality('low');
+  renderer.render();
+  renderer.setLeafQuality('high');
+  renderer.render();
+  assertColor(pixelAtWorld(renderer, canvas, 0, 0), high, 'High restored');
+});
+
+test('render LOD: gray-box mode still works while a non-High quality is selected', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  renderer.setLeafQuality('low');
+  renderer.setGrayBox(true);
+  renderer.setLighting(false);
+  renderer.setLeaves([{ x: 0, y: 0, angle: 0, scale: 1, fade: 1, tint: 0.5 }]);
+  renderer.render();
+  assertLeafColor(pixelAtWorld(renderer, canvas, 0, 0), 'gray-box center');
+  assert(renderer.gl.getError() === renderer.gl.NO_ERROR, 'gl error');
+});
+
+test('render LOD: normal map, gloss, heatmap, and lighting work at every quality', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  renderer.setLeaves([{ x: 0, y: 0, angle: 0, scale: 1, fade: 1, tint: 0.5 }]);
+  const heat = createHeatmapBuffer();
+  heat.data.fill(0);
+  heat.data[Math.floor(HEATMAP_COLS / 2) + Math.floor(HEATMAP_ROWS / 2) * HEATMAP_COLS] = encodeDensity(0.5);
+  for (const name of LOD_ORDER) {
+    renderer.setLeafQuality(name);
+    renderer.setLighting(true);
+    renderer.setNormalMapping(true);
+    renderer.setGlossMapping(true);
+    renderer.setHeatmapEnabled(true);
+    renderer.setHeatmapDensity(heat);
+    renderer.render();
+    assert(renderer.gl.getError() === renderer.gl.NO_ERROR, `effects at ${name}`);
+    const c = pixelAtWorld(renderer, canvas, 0, 0);
+    assert(c.some((v) => v > 0), `${name} drew something`);
+  }
+});
+
+test('render LOD: repeated quality changes do not recreate shadow buffers', () => {
+  const canvas = makeCanvas(400, 225);
+  const renderer = createRenderer(canvas);
+  renderer.setLighting(true);
+  renderer.setLeaves([{ x: 0, y: 0, angle: 0, scale: 1, fade: 1, tint: 0.5, vx: 200, vy: 0 }]);
+  renderer.render();
+  const builds = renderer.shadowBuilds();
+  for (let i = 0; i < 8; i++) {
+    renderer.setLeafQuality(LOD_ORDER[i % LOD_ORDER.length]);
+    renderer.render();
+  }
+  assert(renderer.shadowBuilds() === builds, `shadow rebuilds ${renderer.shadowBuilds()} vs ${builds}`);
+  assert(renderer.gl.getError() === renderer.gl.NO_ERROR, 'gl error after cycling');
 });

@@ -12,10 +12,12 @@ import {
 } from './shaders.js';
 import { projection, worldRect } from './math.js';
 import {
-  WORLD_WIDTH, WORLD_HEIGHT, LEAF_RADIUS, MAX_LEAVES, GROUND_SEED, SUN_BEARING, SUN_ELEVATION,
-  SHADOW_STRENGTH, SHADOW_BLUR, SHADOW_TAPS, ROCK_HEIGHT, TRUNK_HEIGHT, CROWD_CELL,
+  WORLD_WIDTH, WORLD_HEIGHT, LEAF_WIDTH, LEAF_HEIGHT, LEAF_RADIUS, MAX_LEAVES, GROUND_SEED,
+  SUN_BEARING, SUN_ELEVATION, SHADOW_STRENGTH, SHADOW_BLUR, SHADOW_TAPS, ROCK_HEIGHT, TRUNK_HEIGHT,
+  CROWD_CELL, LOD_QUALITIES, LOD_DEFAULT,
 } from './config.js';
 import { HEATMAP_COLS, HEATMAP_ROWS } from './heatmap.js';
+import { normalizeQuality, qualityStats, LOD_ORDER } from './lod.js';
 import { lightVector, shadowOffset, leafHeight, gaussianWeights } from './lighting.js';
 import { noiseTable } from './noise.js';
 import { buildLeafMesh, buildRectMesh, FLOATS_PER_VERTEX } from './leafmesh.js';
@@ -232,8 +234,16 @@ export function createRenderer(canvas) {
     return { vao, count: mesh.count };
   }
 
-  // Step 10a: the Bézier leaf (26 vertices) and, for the G key, the gray-box rectangle (4 corners).
-  const leafShape = leafVao(buildLeafMesh());
+  // Contribution 4: one Bézier mesh per quality level (Low / Medium / High / Ultra). All share leafBuffer.
+  // High (12 segments, 26 vertices) is the historical default. Switching quality only rebinds VAOs.
+  const leafShapes = Object.create(null);
+  for (const name of LOD_ORDER) {
+    const q = LOD_QUALITIES[name];
+    leafShapes[name] = leafVao(buildLeafMesh(LEAF_WIDTH, LEAF_HEIGHT, q.segments));
+  }
+  let leafQuality = LOD_DEFAULT;
+  let leafShape = leafShapes[leafQuality];
+  // Step 10a gray-box rectangle (G key): 4 corners, unchanged by LOD.
   const rectShape = leafVao(buildRectMesh());
   let grayBox = false;
 
@@ -581,24 +591,53 @@ export function createRenderer(canvas) {
   }
 
   // Shadow casters: the leaf mesh, moved by each leaf's height. Its own VAO, because this program's
-  // attribute locations are not the leaf program's.
+  // attribute locations are not the leaf program's. Contribution 4: one shadow VAO per LOD level,
+  // sharing the same instance buffer as the visible leaves.
   const leafShadowProgram = createProgram(gl, leafShadowVertex, leafShadowFragment);
   const lsProjection = gl.getUniformLocation(leafShadowProgram, 'uProjection');
   const lsShadowDir = gl.getUniformLocation(leafShadowProgram, 'uShadowDir');
-  const leafShadowVao = gl.createVertexArray();
-  {
-    const mesh = buildLeafMesh();
-    gl.bindVertexArray(leafShadowVao);
+  const lsPosition = gl.getAttribLocation(leafShadowProgram, 'aPosition');
+  const lsLeaf = gl.getAttribLocation(leafShadowProgram, 'aLeaf');
+  const lsFade = gl.getAttribLocation(leafShadowProgram, 'aFade');
+  const lsHeight = gl.getAttribLocation(leafShadowProgram, 'aHeight');
+  function leafShadowShape(mesh) {
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
     const meshBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, meshBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, mesh.vertices, gl.STATIC_DRAW);
-    attribute(gl.getAttribLocation(leafShadowProgram, 'aPosition'), 2, FLOATS_PER_VERTEX * 4, 0, 0);
+    attribute(lsPosition, 2, FLOATS_PER_VERTEX * 4, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, leafBuffer);
     const ls = FLOATS_PER_LEAF * 4;
-    attribute(gl.getAttribLocation(leafShadowProgram, 'aLeaf'), 4, ls, 0, 1);
-    attribute(gl.getAttribLocation(leafShadowProgram, 'aFade'), 1, ls, 16, 1);
-    attribute(gl.getAttribLocation(leafShadowProgram, 'aHeight'), 1, ls, 24, 1);   // the 7th float
+    attribute(lsLeaf, 4, ls, 0, 1);
+    attribute(lsFade, 1, ls, 16, 1);
+    attribute(lsHeight, 1, ls, 24, 1);   // the 7th float
     gl.bindVertexArray(null);
+    return { vao, count: mesh.count };
+  }
+  const leafShadowShapes = Object.create(null);
+  for (const name of LOD_ORDER) {
+    const q = LOD_QUALITIES[name];
+    leafShadowShapes[name] = leafShadowShape(buildLeafMesh(LEAF_WIDTH, LEAF_HEIGHT, q.segments));
+  }
+  let leafShadowShapeActive = leafShadowShapes[leafQuality];
+
+  // Select the leaf + shadow mesh for a quality level. Invalid names fall back to High.
+  // Does not recreate GPU buffers — only swaps which prebuilt VAO is drawn.
+  function setLeafQuality(quality) {
+    const q = normalizeQuality(quality);
+    leafQuality = q;
+    leafShape = leafShapes[q];
+    leafShadowShapeActive = leafShadowShapes[q];
+    return q;
+  }
+
+  function getLeafQuality() {
+    return leafQuality;
+  }
+
+  function leafMeshStats() {
+    return qualityStats(leafQuality);
   }
 
   // Shadow casters: obstacles as capsules, from the obstacle buffer.
@@ -699,8 +738,8 @@ export function createRenderer(canvas) {
       gl.useProgram(leafShadowProgram);
       gl.uniformMatrix3fv(lsProjection, false, proj);
       gl.uniform2f(lsShadowDir, dir[0], dir[1]);
-      gl.bindVertexArray(leafShadowVao);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, leafShape.count, leafCount);
+      gl.bindVertexArray(leafShadowShapeActive.vao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, leafShadowShapeActive.count, leafCount);
     }
     if (obstacleCount > 0) {
       gl.useProgram(obstacleShadowProgram);
@@ -1188,6 +1227,7 @@ export function createRenderer(canvas) {
     setNormalMapping, setBumpStrength, setGlossMapping, setShininess, setSpecularStrength,
     setArrows, setStreaks, setGpuTiming, gpuTimes,
     setHeatmapEnabled, setHeatmapOpacity, setHeatmapSmooth, setHeatmapDensity,
+    setLeafQuality, getLeafQuality, leafMeshStats,
     groundBakes: () => bakes,                // how many times the ground was baked (for tests)
     shadowBuilds: () => shadowBuildCount,    // how many times the shadow buffer was made (for tests)
   };
