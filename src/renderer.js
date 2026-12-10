@@ -2,7 +2,7 @@
 // in order: the ground (baked once into a texture), the void, the soft shadows, the leaves (one instanced
 // call), the obstacles, the wind streaks and arrows, and the debug rings. Pure helpers (packLeaves,
 // createProgram, createNoiseTexture) are exported for the tests.
-import { generateNormalMap } from './material.js';
+import { generateNormalMap, generateGlossMap } from './material.js';
 import {
   leafVertex, leafFragment, voidVertex, voidFragment, circleVertex, circleFragment,
   groundBakeVertex, groundBakeFragment, groundVertex, groundFragment,
@@ -63,12 +63,9 @@ export function packLeaves(leaves, out) {
 // 2. Upload the texture to the GPU.
 // 3. Set filtering and generate mipmaps.
 
-export function createNormalTexture(gl) {
-  const map = generateNormalMap(128);
+function uploadRgbaTexture(gl, map) {
   const texture = gl.createTexture();
-
   gl.bindTexture(gl.TEXTURE_2D, texture);
-
   gl.texImage2D(
     gl.TEXTURE_2D,
     0,
@@ -80,36 +77,22 @@ export function createNormalTexture(gl) {
     gl.UNSIGNED_BYTE,
     map.data
   );
-
-  gl.texParameteri(
-    gl.TEXTURE_2D,
-    gl.TEXTURE_MIN_FILTER,
-    gl.LINEAR_MIPMAP_LINEAR
-  );
-
-  gl.texParameteri(
-    gl.TEXTURE_2D,
-    gl.TEXTURE_MAG_FILTER,
-    gl.LINEAR
-  );
-
-  gl.texParameteri(
-    gl.TEXTURE_2D,
-    gl.TEXTURE_WRAP_S,
-    gl.CLAMP_TO_EDGE
-  );
-
-  gl.texParameteri(
-    gl.TEXTURE_2D,
-    gl.TEXTURE_WRAP_T,
-    gl.CLAMP_TO_EDGE
-  );
-
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.generateMipmap(gl.TEXTURE_2D);
-
   gl.bindTexture(gl.TEXTURE_2D, null);
-
   return texture;
+}
+
+export function createNormalTexture(gl) {
+  return uploadRgbaTexture(gl, generateNormalMap(128));
+}
+
+// Contribution 2: gloss map on texture unit 3 (normal map stays on unit 2).
+export function createGlossTexture(gl) {
+  return uploadRgbaTexture(gl, generateGlossMap(128));
 }
 
 // Compile one shader. If the GLSL has an error, throw it so we can see the message.
@@ -189,18 +172,21 @@ export function createRenderer(canvas) {
   const uGrayBox = gl.getUniformLocation(program, 'uGrayBox');
   const uLighting = gl.getUniformLocation(program, 'uLighting');
   const uLight = gl.getUniformLocation(program, 'uLight');
-  const uNormalMap = gl.getUniformLocation(
-  program, 'uNormalMap'
-);
+  const uNormalMap = gl.getUniformLocation(program, 'uNormalMap');
+  const uBumpStrength = gl.getUniformLocation(program, 'uBumpStrength');
+  const uGlossMap = gl.getUniformLocation(program, 'uGlossMap');
+  const uGlossMapping = gl.getUniformLocation(program, 'uGlossMapping');
+  const uShininess = gl.getUniformLocation(program, 'uShininess');
+  const uSpecularStrength = gl.getUniformLocation(program, 'uSpecularStrength');
 
-const uBumpStrength = gl.getUniformLocation(
-  program, 'uBumpStrength'
-);
+  const normalTexture = createNormalTexture(gl);
+  const glossTexture = createGlossTexture(gl);
 
-const normalTexture = createNormalTexture(gl);
-
-let normalMapping = false;
-let bumpStrength = 1.0;
+  let normalMapping = false;
+  let bumpStrength = 1.0;
+  let glossMapping = false;
+  let shininess = 32;
+  let specularStrength = 0.35;
   // Per-leaf data, 7 floats per leaf. Made once at full size (MAX_LEAVES leaves = 280 KB),
   // then refilled every frame. DYNAMIC = "we will change this often", a hint for the driver.
   const leafData = new Float32Array(MAX_LEAVES * FLOATS_PER_LEAF);
@@ -548,14 +534,30 @@ let bumpStrength = 1.0;
   }
 
   function setNormalMapping(on) {
-  normalMapping = Boolean(on);
-}
-
-function setBumpStrength(value) {
-  if (Number.isFinite(value)) {
-    bumpStrength = Math.min(2, Math.max(0, value));
+    normalMapping = Boolean(on);
   }
-}
+
+  function setBumpStrength(value) {
+    if (Number.isFinite(value)) {
+      bumpStrength = Math.min(2, Math.max(0, value));
+    }
+  }
+
+  function setGlossMapping(on) {
+    glossMapping = Boolean(on);
+  }
+
+  function setShininess(value) {
+    if (Number.isFinite(value)) {
+      shininess = Math.min(128, Math.max(1, value));
+    }
+  }
+
+  function setSpecularStrength(value) {
+    if (Number.isFinite(value)) {
+      specularStrength = Math.min(1, Math.max(0, value));
+    }
+  }
 
   // Change the sun and the shadows: { bearing, elevation, strength, blur } (any of them).
   // Missing or broken values keep the current ones; strength is kept in [0, 1] and blur in [0, 8].
@@ -1063,15 +1065,19 @@ function setBumpStrength(value) {
     gl.uniform1f(uGrayBox, grayBox ? 1 : 0);
     gl.uniform1f(uLighting, lit() ? 1 : 0);
     gl.uniform3fv(uLight, light);
-    // Bind the normal map to texture unit 2.
+    // Bind the normal map to texture unit 2 and the gloss map to unit 3.
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, normalTexture);
     gl.uniform1i(uNormalMap, 2);
+    gl.uniform1f(uBumpStrength, normalMapping ? bumpStrength : 0);
 
-    gl.uniform1f(
-      uBumpStrength,
-      normalMapping ? bumpStrength : 0
-    );
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, glossTexture);
+    gl.uniform1i(uGlossMap, 3);
+    // Specular needs lighting; gray-box and L-off stay matte even if M is on.
+    gl.uniform1f(uGlossMapping, lit() && glossMapping ? 1 : 0);
+    gl.uniform1f(uShininess, shininess);
+    gl.uniform1f(uSpecularStrength, specularStrength);
 
     // Restore texture unit 0 for the other render passes.
     gl.activeTexture(gl.TEXTURE0);
@@ -1084,8 +1090,8 @@ function setBumpStrength(value) {
   }
 
   return {
-    gl, render, setLeaves, setVoid, setObstacles, setDebug, setGrayBox, setLighting, setLight, setNormalMapping,
-    setBumpStrength,
+    gl, render, setLeaves, setVoid, setObstacles, setDebug, setGrayBox, setLighting, setLight,
+    setNormalMapping, setBumpStrength, setGlossMapping, setShininess, setSpecularStrength,
     setArrows, setStreaks, setGpuTiming, gpuTimes,
     groundBakes: () => bakes,                // how many times the ground was baked (for tests)
     shadowBuilds: () => shadowBuildCount,    // how many times the shadow buffer was made (for tests)

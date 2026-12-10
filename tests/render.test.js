@@ -1427,3 +1427,76 @@ test('normal mapping changes leaf lighting', () => {
     'Zero bump strength did not restore original lighting'
   );
 });
+
+// ---------- Contribution 2: gloss mapping / Blinn-Phong specular ----------
+
+test('render gloss: specular highlights change the leaf when gloss mapping is on', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  // Stationary leaf; light, rotation, and camera stay fixed between samples.
+  renderer.setLeaves([{
+    x: 400, y: 0, angle: 0, scale: 5, fade: 1, tint: 0.5, vx: 0, vy: 0,
+  }]);
+
+  function sampleLeaf() {
+    const colors = [];
+    for (let x = -30; x <= 30; x += 5) {
+      for (let y = -15; y <= 15; y += 5) {
+        colors.push(...pixelAtWorld(renderer, canvas, 400 + x, y));
+      }
+    }
+    return colors;
+  }
+
+  renderer.setLighting(true);
+  renderer.setNormalMapping(false);   // folded-leaf normal only; gloss still works
+  renderer.setGlossMapping(false);
+  renderer.setShininess(32);
+  renderer.setSpecularStrength(0.35);
+  renderer.render();
+  const off = sampleLeaf();
+
+  renderer.setGlossMapping(true);
+  renderer.setSpecularStrength(1);
+  renderer.setShininess(8);           // broad highlight so more pixels pick it up
+  renderer.render();
+  const on = sampleLeaf();
+
+  assert(
+    on.some((v, i) => v > off[i] + 3),
+    'Gloss mapping did not brighten any leaf pixels (no specular)'
+  );
+
+  renderer.setGlossMapping(false);
+  renderer.render();
+  const offAgain = sampleLeaf();
+  assert(
+    offAgain.every((v, i) => Math.abs(v - off[i]) <= 1),
+    'Turning gloss off did not restore the diffuse-only look'
+  );
+  assert(renderer.gl.getError() === renderer.gl.NO_ERROR, 'gl.getError() reported a problem');
+});
+
+test('render gloss: no specular when lighting is off, even if gloss mapping is on', () => {
+  const canvas = makeCanvas(800, 450);
+  const renderer = createRenderer(canvas);
+  renderer.setLeaves([{
+    x: 400, y: 0, angle: 0, scale: 5, fade: 1, tint: 0.5,
+  }]);
+
+  function sample() {
+    return pixelAtWorld(renderer, canvas, 400, 0);
+  }
+
+  renderer.setLighting(false);
+  renderer.setGlossMapping(false);
+  renderer.render();
+  const a = sample();
+
+  renderer.setGlossMapping(true);
+  renderer.setSpecularStrength(1);
+  renderer.render();
+  const b = sample();
+
+  assertColor(b, a, 'gloss with lighting off should not change the leaf');
+});

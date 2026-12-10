@@ -129,6 +129,10 @@ uniform float uLighting;   // 1 = lit (step 10c), 0 = flat colors (L key)
 uniform vec3 uLight;       // unit vector toward the sun
 uniform sampler2D uNormalMap;
 uniform float uBumpStrength;
+uniform sampler2D uGlossMap;     // Contribution 2: per-texel gloss in the red channel
+uniform float uGlossMapping;    // 1 = Blinn-Phong specular from the gloss map (M key)
+uniform float uShininess;       // specular exponent n
+uniform float uSpecularStrength; // k_s
 out vec4 outColor;
 
 const float BLADE_START = 0.16;   // along value where the stem meets the blade (see leafmesh.js)
@@ -144,6 +148,9 @@ void main() {
   // 0 on the midrib, 1 at the edge. vY and vHalfWidth are both blended straight across each triangle,
   // so |y| / halfWidth is exact on the midrib (y = 0) and on the edge (|y| = halfWidth).
   float across = clamp(abs(vY) / max(vHalfWidth, 0.0001), 0.0, 1.0);
+
+  // Leaf UV shared by the normal map and the gloss map (Contribution 1 / 2).
+  vec2 leafUv = vec2(vAlong, vY / ${LEAF_HEIGHT.toFixed(1)} + 0.5);
 
   // Step 10c: light. A real leaf is not flat: it folds along the midrib and its edges curl up, like a
   // shallow V. So each half's surface faces a little away from the midrib, more toward the edge:
@@ -161,12 +168,7 @@ void main() {
 
     // 2. Get the normal from the texture if enabled.
     if (uBumpStrength > 0.0) {
-        vec2 uv = vec2(
-            vAlong,
-            vY / ${LEAF_HEIGHT.toFixed(1)} + 0.5
-        );
-
-        vec3 nTan = texture(uNormalMap, uv).rgb;
+        vec3 nTan = texture(uNormalMap, leafUv).rgb;
         nTan = nTan * 2.0 - 1.0;
 
         // 3. Adjust the strength of the bumps.
@@ -183,15 +185,24 @@ void main() {
     }
 
     // 5. Rotate the normal based on the leaf angle.
-    vec3 n = vec3(
+    vec3 n = normalize(vec3(
         nLocal.x * vRot.x - nLocal.y * vRot.y,
         nLocal.x * vRot.y + nLocal.y * vRot.x,
         nLocal.z
-    );
+    ));
 
-    // 6. Calculate lighting using the new normal.
-    base *= lightFactor(normalize(n), uLight);
-}
+    // 6. Ambient + diffuse (Lambert), then Contribution 2: Blinn-Phong specular * gloss.
+    //    I = I_a + I_d + g * I_s, with V = (0,0,1) for the top-down camera.
+    base *= lightFactor(n, uLight);
+    if (uGlossMapping > 0.5) {
+      float g = texture(uGlossMap, leafUv).r;
+      vec3 H = normalize(uLight + vec3(0.0, 0.0, 1.0));
+      float ndotl = max(dot(n, uLight), 0.0);   // no specular on the dark side
+      float ndoth = max(dot(n, H), 0.0);
+      float spec = pow(ndoth, max(uShininess, 1.0)) * ndotl;
+      base += vec3(uSpecularStrength * g * spec);
+    }
+  }
 
   // A little lighter toward the stem end of the leaf, a little darker toward the tip.
   base *= mix(1.10, 0.95, vAlong);
@@ -226,7 +237,7 @@ void main() {
 
   // Veins are lighter than the blade around them.
   vec3 veinColor = min(base * 1.3 + vec3(0.05, 0.04, 0.01), vec3(1.0));
-  outColor = vec4(mix(base, veinColor, veinColorMix), vFade);
+  outColor = vec4(min(mix(base, veinColor, veinColorMix), vec3(1.0)), vFade);
 }`;
 
 

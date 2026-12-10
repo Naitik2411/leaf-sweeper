@@ -105,6 +105,9 @@ try {
     streakCount: STREAK_COUNT,     // how many
     normalMapping: false,
     bumpStrength: 1.0,
+    glossMapping: false,       // Contribution 2: Blinn-Phong specular from the gloss map (M)
+    shininess: 32,
+    specularStrength: 0.35,
   };
   const crowd = createCrowd();     // step 9b: the grid the pile rules count leaves in (reused every frame)
   const pane = createControls(settings);
@@ -325,6 +328,9 @@ try {
         strength: settings.shadowStrength, blur: settings.shadowBlur });   // cheap: the Tuning sliders can change them
       renderer.setNormalMapping(settings.normalMapping);
       renderer.setBumpStrength(settings.bumpStrength);
+      renderer.setGlossMapping(settings.glossMapping);
+      renderer.setShininess(settings.shininess);
+      renderer.setSpecularStrength(settings.specularStrength);
       renderer.render();
       const t1 = performance.now();
       if (benchFrames) {
@@ -345,7 +351,8 @@ try {
   // ---------- Keys ----------
   // P pauses, F shows or hides the FPS counter, T the developer panel, R resets the scene,
   // D shows or hides the collision circles, G switches to the gray-box look of steps 2 to 9 and back,
-  // L switches lighting and soft shadows (step 10c) off and on, V shows or hides the wind arrows (step 10e).
+  // L switches lighting and soft shadows (step 10c) off and on, V shows or hides the wind arrows (step 10e),
+  // B toggles normal mapping, M toggles gloss mapping / leaf specular (Contribution 2).
   window.addEventListener('keydown', (e) => {
     // Ignore held keys, and keys typed into a text box (the developer panel has number boxes).
     if (e.repeat || (e.target instanceof HTMLElement && e.target.closest('input, textarea'))) {
@@ -373,6 +380,9 @@ try {
     } else if (e.code === 'KeyB') {
       settings.normalMapping = !settings.normalMapping;
       pane.refresh();
+    } else if (e.code === 'KeyM') {
+      settings.glossMapping = !settings.glossMapping;
+      pane.refresh();
     }
   });
 
@@ -396,15 +406,25 @@ try {
   // sending the draw commands, and, where the browser can measure it, GPU time per drawing pass.
   // It needs real screen frames, so keep the tab visible while it runs. Everything is put back after.
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // Default cases: gloss OFF vs ON at 1000 / 2000 / 5000 leaves (lighting on so specular is active).
   const BENCH_CASES = [
-    { leaves: 1000, lighting: true }, { leaves: 1000, lighting: false },
-    { leaves: 2000, lighting: true }, { leaves: 2000, lighting: false },
-    { leaves: 5000, lighting: true }, { leaves: 5000, lighting: false },
+    { leaves: 1000, lighting: true, glossMapping: false },
+    { leaves: 1000, lighting: true, glossMapping: true },
+    { leaves: 2000, lighting: true, glossMapping: false },
+    { leaves: 2000, lighting: true, glossMapping: true },
+    { leaves: 5000, lighting: true, glossMapping: false },
+    { leaves: 5000, lighting: true, glossMapping: true },
   ];
   const PASSES = ['ground', 'shadows', 'void', 'leaves', 'obstacles', 'wind'];
   async function bench({ seconds = 10, cases = BENCH_CASES } = {}) {
     const runFor = Math.max(1, Math.min(60, Number(seconds) || 10));
-    const saved = { lighting: lightingView, paused: loop.isPaused(), streaks: settings.streaks, arrows: arrowsView };
+    const saved = {
+      lighting: lightingView,
+      paused: loop.isPaused(),
+      streaks: settings.streaks,
+      arrows: arrowsView,
+      glossMapping: settings.glossMapping,
+    };
     if (document.hidden) {
       console.warn('The tab is hidden: the browser sends no screen frames, so the benchmark cannot measure.');
     }
@@ -418,9 +438,12 @@ try {
     const rows = [];
     try {
       for (const c of cases) {
-        console.log(`bench: ${c.leaves} leaves, lighting ${c.lighting ? 'on' : 'off'} ...`);
+        const glossOn = Boolean(c.glossMapping);
+        console.log(`bench: ${c.leaves} leaves, lighting ${c.lighting ? 'on' : 'off'}, gloss ${glossOn ? 'on' : 'off'} ...`);
         window.leafDebug.spawn(c.leaves, LEAF_SEED);
         renderer.setLighting(c.lighting);
+        settings.glossMapping = glossOn;
+        renderer.setGlossMapping(glossOn);
         benchStart = performance.now();
         benchFrames = [];
         await wait(1000);              // warm-up: the first frames include setup work
@@ -435,11 +458,13 @@ try {
         const row = {
           leaves: c.leaves,
           lighting: c.lighting ? 'on' : 'off',
+          gloss: glossOn ? 'on' : 'off',
           fps: speed.fps,
           low: speed.low,
           update: average(frames.map((f) => f.update)),
           draw: average(frames.map((f) => f.draw)),
           gpu: Object.keys(gpu.passes).length ? Object.values(gpu.passes).reduce((a, b) => a + b, 0) : null,
+          gpu_leaves: gpu.passes.leaves ?? null,
         };
         // GPU pass columns get their own keys, so the 'leaves' pass cannot overwrite the leaf count.
         for (const pass of PASSES) row[`gpu_${pass}`] = gpu.passes[pass] ?? null;
@@ -451,6 +476,8 @@ try {
       renderer.setGpuTiming(false);
       lightingView = saved.lighting;
       renderer.setLighting(saved.lighting);
+      settings.glossMapping = saved.glossMapping;
+      renderer.setGlossMapping(saved.glossMapping);
       settings.streaks = saved.streaks;
       arrowsView = saved.arrows;
       window.leafDebug.reset();
@@ -462,6 +489,7 @@ try {
     const gpuInfo = renderer.gpuTimes();
     const table = formatTable(rows, [
       { key: 'leaves', title: 'leaves' }, { key: 'lighting', title: 'light' },
+      { key: 'gloss', title: 'gloss' },
       { key: 'fps', title: 'FPS', digits: 1 }, { key: 'low', title: 'low 5%', digits: 1 },
       { key: 'update', title: 'update ms', digits: 2 }, { key: 'draw', title: 'draw ms', digits: 2 },
       { key: 'gpu', title: 'GPU ms', digits: 2 },

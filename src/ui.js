@@ -51,16 +51,27 @@ export function createControls(settings) {
   // Step 10e: the wind streaks.
   tuning.addBinding(settings, 'streaks', { label: 'streaks' });
   tuning.addBinding(settings, 'streakCount', { label: 'streak count', min: 0, max: 2000, step: 50 });
-  tuning.addBinding(settings, 'normalMapping', {
-  label: 'normal map'
-  });
-
+  tuning.addBinding(settings, 'normalMapping', { label: 'normal map' });
   tuning.addBinding(settings, 'bumpStrength', {
     label: 'bump strength',
     min: 0,
     max: 2,
-    step: 0.1
-    });
+    step: 0.1,
+  });
+  // Contribution 2: gloss map + Blinn-Phong specular (M key).
+  tuning.addBinding(settings, 'glossMapping', { label: 'gloss map' });
+  tuning.addBinding(settings, 'shininess', {
+    label: 'shininess',
+    min: 1,
+    max: 128,
+    step: 1,
+  });
+  tuning.addBinding(settings, 'specularStrength', {
+    label: 'specular',
+    min: 0,
+    max: 1,
+    step: 0.05,
+  });
 
   return pane;
 }
